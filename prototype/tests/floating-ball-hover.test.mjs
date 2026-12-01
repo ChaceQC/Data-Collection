@@ -102,3 +102,27 @@ test("a failed close keeps the panel usable and reports the failure", async () =
   assert.deepEqual(errors.map((error) => error.phase), ["close"]);
   controller.dispose();
 });
+
+test("pinned and interaction-locked panels ignore pointer leave until released or explicitly closed", async () => {
+  const controller = createFloatingBallHoverController({ openDelayMs: 2, closeDelayMs: 5 });
+  controller.pointerEnter();
+  await wait(10);
+  assert.equal(controller.getState(), "open");
+
+  controller.setInteractionLock(true);
+  controller.pointerLeave();
+  await wait(12);
+  assert.equal(controller.getState(), "open");
+  assert.equal(controller.getSnapshot().interactionLocked, true);
+
+  controller.setPinned(true);
+  controller.setInteractionLock(false);
+  await wait(12);
+  assert.equal(controller.getState(), "open");
+  assert.equal(controller.getSnapshot().pinned, true);
+
+  controller.setPinned(false);
+  await wait(12);
+  assert.equal(controller.getState(), "collapsed");
+  controller.dispose();
+});

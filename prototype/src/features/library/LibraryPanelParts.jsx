@@ -78,7 +78,19 @@ function FilterCheckboxes({ legend, values, selected, onToggle, emptyLabel }) {
   return (
     <fieldset className="filter-checkboxes">
       <legend>{legend}</legend>
-      {values.length ? values.map(({ value, label }) => <label key={value}><input type="checkbox" checked={selected.includes(value)} onChange={() => onToggle(value)} /><span>{label}</span></label>) : <span className="filter-empty-label">{emptyLabel}</span>}
+      {values.length ? (
+        <div className="filter-pill-list">
+          {values.map(({ value, label }) => {
+            const active = selected.includes(value);
+            return (
+              <label key={value} className={`filter-pill ${active ? "is-active" : ""}`}>
+                <input type="checkbox" checked={active} onChange={() => onToggle(value)} />
+                <span>{label}</span>
+              </label>
+            );
+          })}
+        </div>
+      ) : <span className="filter-empty-label">{emptyLabel}</span>}
     </fieldset>
   );
 }

@@ -30,12 +30,18 @@ export function createFloatingBallHoverController(options = {}) {
   let pointerInside = false;
   let near = false;
   let moving = false;
+  let pinned = false;
+  let interactionLocked = false;
   let suppressOpen = false;
   let destroyed = false;
   let operationId = 0;
   let openTimer = null;
   let closeTimer = null;
   let operationPromise = null;
+
+  function isAutoCloseBlocked() {
+    return pinned || interactionLocked;
+  }
 
   function emitState(nextState) {
     if (state === nextState) return;
@@ -103,13 +109,13 @@ export function createFloatingBallHoverController(options = {}) {
   }
 
   function scheduleClose(reason = "leave") {
-    if (destroyed || moving || !isFloatingPanelVisible(state)) return;
+    if (destroyed || moving || isAutoCloseBlocked() || !isFloatingPanelVisible(state)) return;
     clearOpenTimer();
     if (closeTimer !== null) return;
     emitState("close-pending");
     closeTimer = schedule.set(() => {
       closeTimer = null;
-      if (hasPresence() || moving || destroyed) {
+      if (hasPresence() || moving || isAutoCloseBlocked() || destroyed) {
         if (!moving) emitState("open");
         return;
       }
@@ -208,18 +214,54 @@ export function createFloatingBallHoverController(options = {}) {
     return beginOpen(reason);
   }
 
+  function setPinned(nextPinned) {
+    if (destroyed) return;
+    pinned = Boolean(nextPinned);
+    if (pinned) {
+      if (state === "close-pending") {
+        clearCloseTimer();
+        emitState("open");
+      }
+      return;
+    }
+    if (!isAutoCloseBlocked() && !hasPresence() && isFloatingPanelVisible(state)) {
+      scheduleClose("unpin");
+    }
+  }
+
+  function setInteractionLock(nextLocked) {
+    if (destroyed) return;
+    interactionLocked = Boolean(nextLocked);
+    if (interactionLocked) {
+      if (state === "close-pending") {
+        clearCloseTimer();
+        emitState("open");
+      }
+      return;
+    }
+    if (!isAutoCloseBlocked() && !hasPresence() && isFloatingPanelVisible(state)) {
+      scheduleClose("unlock");
+    }
+  }
+
   function toggle() {
     if (state === "collapsed" || state === "hover-pending") return openNow("explicit");
+    pinned = false;
+    interactionLocked = false;
     return beginClose("toggle", true);
   }
 
   function explicitClose() {
+    pinned = false;
+    interactionLocked = false;
     return beginClose("explicit", true);
   }
 
   async function beginDrag() {
     if (destroyed || moving) return false;
     moving = true;
+    pinned = false;
+    interactionLocked = false;
     suppressOpen = true;
     clearOpenTimer();
     clearCloseTimer();
@@ -266,6 +308,8 @@ export function createFloatingBallHoverController(options = {}) {
       pointerInside,
       near,
       moving,
+      pinned,
+      interactionLocked,
       suppressOpen,
       operationId,
       hasOpenTimer: openTimer !== null,
@@ -285,6 +329,8 @@ export function createFloatingBallHoverController(options = {}) {
     openNow,
     pointerEnter,
     pointerLeave,
+    setInteractionLock,
+    setPinned,
     toggle,
   };
 }

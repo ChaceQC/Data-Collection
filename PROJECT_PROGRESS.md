@@ -1,5 +1,42 @@
 # 项目进度
 
+## 2026-12-01
+
+### 主窗口与悬浮球 UI/UX 全面优化
+
+#### 已完成
+
+- **视觉与主题系统统一**：重构 `prototype/src/styles.css` 为语义化明暗双主题 Token 体系，修复暗色模式下侧边栏与窗口控制按钮对比度缺失问题；新增 `prototype/src/lib/themePreference.js`，支持在侧边栏底部与设置面板即时切换「跟随系统 / 浅色 / 深色」并通过 `storage` 事件同步至悬浮球；右上角窗口控制条调整为 Windows 11 标准 `46×34px` 贴顶规格。
+- **体验硬伤修复**：Toast 按 `success / warning / error / info` 区分语义图标与色条，并在存在可撤销操作时直接内嵌「撤销」按钮；为 `OperationCenter` 补充外部点击自动关闭；将详情弹窗中的“预览资料”图标统一修正为 `Eye`；抽取共享 `prototype/src/components/FileTypeIcon.jsx`（复用 `lib/fileTypes.js` 统一清单）供主窗口与悬浮面板共用彩色类型图标。
+- **悬浮球与悬浮面板重塑**：
+  - 维持原生 `64×64 DIP` 窗口与 `360×420 DIP` 展开几何边界不变，在外层 `64×64` 透明槽位 `.floating-ball-slot` 内渲染 `46×46px` 精致球体，消除阴影/焦点圈被透明窗口裁切，同时形成 `9px` 视觉间距与零缝隙透明指针桥接；修复 `.floating-ball-status-mark` 相对定位偏移问题；新增贴边静默态（闲置自动降低存在感并轻微向边缘收敛）。
+  - 增强 `floatingBallHoverController.js` 支持 `setPinned`（固定面板）与 `setInteractionLock`（搜索聚焦/有词/菜单打开时阻止自动收起），并将悬停开合延时调优为 `260ms / 320ms`。
+  - 重构 `FloatingBallPanel.jsx`：顶栏收敛为 `44px` 单行并常驻「打开主窗口」「固定面板」「收起」按钮；查询区由 3 行压为 2 紧凑行（搜索框 + 紧凑排序 Portal 菜单 + 凹槽分段筛选胶囊）；文件行精简至 `48~50px` 并展示彩色文件类型图标、收藏星标、失效微胶囊与一体化三点菜单，列表可视空间提升 60%+。
+- **主窗口工作台升级**：
+  - 有资料时移除常驻大标题口号与虚线拖放横条，合并为 `54px` 紧凑顶栏（视图标题/面包屑 + 选择文件 + 导入文件夹 + 操作中心），主工作区承接全局拖放浮层（`.drop-overlay`），空库时展示居中欢迎引导拖放区。
+  - 收紧侧边栏至 `232px` 并新增「分组」直达分区与快捷新建/管理入口。
+  - 搜索框内置 `Ctrl+F` 提示键帽与 `.*` 正则切换钮；筛选弹窗中分组与标签改为流式多选 Pill 胶囊；资料表格去掉冗余常驻“状态”列（失效项在文件名旁内联橙红重定位胶囊），扩宽名称列、支持表头点击排序与行右键菜单，并将批量操作栏升级为底部居中悬浮条以消除列表跳动。
+
+#### 验证
+
+- 前端全套测试全部通过（共 134 项，0 失败）：`test:library`（31）、`test:contracts`（20）、`test:async-state`（8）、`test:content`（9）、`test:settings`（5）、`test:operations`（3）、`test:preview`（20）、`test:floating-ball`（31，含新增固定面板与交互锁用例）、`test:tray`（3）、`test:sites`（4）。
+- `npm.cmd run test:parity` 通过（57 commands）。
+- `npm.cmd run build` 通过，前端与 Sites 产物构建成功；`git diff --check` 通过。
+
+#### 阻塞、风险与下一步
+
+- 本次仅修改前端界面与交互状态机，未改动 Rust 原生命令或存储格式版本。
+- 下一步可在 Windows 11 下运行 `npm.cmd run tauri:dev` 进行桌面原生视觉与悬浮球贴边/拖放手感验收。
+
+#### 涉及模块
+
+- `prototype/src/App.jsx`、`prototype/src/main.jsx`、`prototype/src/styles.css`
+- `prototype/src/components/FileTypeIcon.jsx`、`prototype/src/lib/themePreference.js`
+- `prototype/src/features/floating-ball/FloatingBallWindow.jsx`、`FloatingBallPanel.jsx`、`floatingBallHoverController.js`
+- `prototype/src/features/library/LibraryPanel.jsx`、`LibraryPanelParts.jsx`、`LibraryRowActionMenu.jsx`、`LibraryEntryDialogs.jsx`
+- `prototype/src/features/operations/OperationCenter.jsx`、`prototype/src/features/settings/SettingsPanel.jsx`
+- `prototype/tests/floating-ball-hover.test.mjs`
+
 ## 2026-09-05
 
 ### 阶段 C：正文索引、摘要与搜索执行（0.3.43，开发侧收口、用户原生验收及 GitHub Release 已完成）

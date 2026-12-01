@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowClockwise, Check, GearSix, TrashSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, Check, Desktop, GearSix, Moon, Sun, TrashSimple, X } from "@phosphor-icons/react";
 import { Dialog, DialogCloseButton } from "../../components/Dialog.jsx";
 import { SORT_OPTIONS } from "../library/libraryModel";
 import { DEFAULT_SETTINGS, PAGE_SIZE_OPTIONS, formatByteLimit, normalizeSettings } from "./settingsModel";
+import { THEME_MODES, getThemeModeLabel, readThemePreference, saveThemePreference } from "../../lib/themePreference.js";
 
 export function SettingsPanel({
   settings = DEFAULT_SETTINGS,
@@ -18,6 +19,7 @@ export function SettingsPanel({
 }) {
   const initialSettings = normalizeSettings(settings);
   const [draft, setDraft] = useState(() => initialSettings);
+  const [themeMode, setThemeMode] = useState(() => readThemePreference());
   const baseRef = useRef(initialSettings);
   const draftRef = useRef(initialSettings);
   const editedFieldsRef = useRef(new Set());
@@ -104,10 +106,27 @@ export function SettingsPanel({
       </section>
 
       <section className="settings-section" aria-labelledby="settings-window-title">
-        <h3 id="settings-window-title">窗口</h3>
+        <h3 id="settings-window-title">外观与窗口</h3>
+        <div className="settings-theme-group" role="group" aria-label="界面主题">
+          <span className="settings-theme-label">界面外观</span>
+          <div className="settings-theme-segmented">
+            {THEME_MODES.map((mode) => (
+              <button
+                type="button"
+                key={mode}
+                className={themeMode === mode ? "is-active" : ""}
+                aria-pressed={themeMode === mode}
+                onClick={() => setThemeMode(saveThemePreference(mode))}
+              >
+                {mode === "light" ? <Sun size={15} aria-hidden="true" /> : mode === "dark" ? <Moon size={15} aria-hidden="true" /> : <Desktop size={15} aria-hidden="true" />}
+                <span>{getThemeModeLabel(mode)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
         <label className="settings-checkbox"><input type="checkbox" checked={draft.hideToTray} onChange={(event) => updateField("hideToTray", event.target.checked)} /><span>关闭窗口时隐藏到系统托盘</span></label>
         <label className="settings-checkbox"><input type="checkbox" checked={draft.showFloatingWindow} onChange={(event) => updateField("showFloatingWindow", event.target.checked)} /><span>显示悬浮窗</span></label>
-        <p className="settings-hint">浏览器回退模式仅在当前会话生效；桌面端设置会在下次启动恢复。</p>
+        <p className="settings-hint">外观主题立即生效并同步至悬浮球；桌面端窗口设置会在下次启动恢复。</p>
       </section>
 
       <section className="settings-section" aria-labelledby="settings-preview-title">

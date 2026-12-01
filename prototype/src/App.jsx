@@ -28,6 +28,7 @@ import { OperationCenter } from "./features/operations/OperationCenter.jsx";
 import { useOperationController } from "./features/operations/useOperationController.js";
 import {
   clearSelectionOnContextChange,
+  countEntriesInGroup,
   getNavigationCount,
   retainExistingSelection,
   SEARCH_MODES,
@@ -39,21 +40,37 @@ import {
   isLayerTarget,
 } from "./lib/keyboardModel.js";
 import {
+  getNextThemeMode,
+  getThemeModeLabel,
+  readThemePreference,
+  saveThemePreference,
+  subscribeThemePreference,
+} from "./lib/themePreference.js";
+import {
   ArrowClockwise,
+  ArrowCounterClockwise,
+  ArrowLeft,
+  CaretRight,
   CheckCircle,
-  ClockCounterClockwise,
   Clock,
+  ClockCounterClockwise,
+  Desktop,
   DotsThree,
   FolderOpen,
   FolderSimple,
   GearSix,
+  Info,
   Minus,
+  Moon,
+  Plus,
   Square,
   Star,
+  Sun,
   UploadSimple,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
+import { getNavigationLabel } from "./features/library/LibraryPanelParts.jsx";
 
 const INITIAL_FILES = [
   {
@@ -131,11 +148,33 @@ const NAV_ITEMS = [
 
 const IS_TAURI_RUNTIME = isTauri();
 
+function resolveToastTone(message) {
+  const text = String(message ?? "");
+  if (/失败|无法|错误|无效|损坏|不可用|拦截|冲突|超时|不能/.test(text)) return "error";
+  if (/失效|跳过|部分|未能|取消|演示|限制|请先|请在|没有找到|异常/.test(text)) return "warning";
+  if (/正在|请稍候|重试/.test(text)) return "info";
+  return "success";
+}
+
+function ToastIcon({ tone }) {
+  if (tone === "error" || tone === "warning") return <WarningCircle size={18} weight="fill" aria-hidden="true" />;
+  if (tone === "info") return <Info size={18} weight="fill" aria-hidden="true" />;
+  return <CheckCircle size={18} weight="fill" aria-hidden="true" />;
+}
+
+function ThemeModeIcon({ mode }) {
+  if (mode === "light") return <Sun size={18} weight="regular" aria-hidden="true" />;
+  if (mode === "dark") return <Moon size={18} weight="regular" aria-hidden="true" />;
+  return <Desktop size={18} weight="regular" aria-hidden="true" />;
+}
+
 function App() {
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState(null);
+  const [themeMode, setThemeMode] = useState(() => readThemePreference());
   const [sort, setSort] = useState({ key: "addedAt", direction: "desc" });
   const [pageSize, setPageSize] = useState(DEFAULT_SETTINGS.pageSize);
   const [selectedIds, setSelectedIds] = useState([]);
+  const [filters, setFilters] = useState({ type: "", tags: [], groupIds: [] });
   const [searchMode, setSearchMode] = useState(SEARCH_MODES.metadata);
   const [useRegex, setUseRegex] = useState(false);
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
@@ -146,7 +185,18 @@ function App() {
   const appShellRef = useRef(null);
   const searchInputRef = useRef(null);
   const keyboardStateRef = useRef(null);
-  const showToast = useCallback((message) => setToast(message), []);
+  const showToast = useCallback((message, options = {}) => {
+    const text = String(message ?? "").trim();
+    if (!text) {
+      setToast(null);
+      return;
+    }
+    setToast({
+      id: Date.now() + Math.random(),
+      message: text,
+      tone: options.tone || resolveToastTone(text),
+    });
+  }, []);
   const filesRef = useRef([]);
   const previewEntriesRef = useRef([]);
   const tagFilterSequenceRef = useRef(0);
@@ -256,6 +306,24 @@ function App() {
   const { activeNav, clearFocusRequest, directoryError, directoryLoading, directoryView, focusRequest, handleRowClick, handleRowKeyDown, openBreadcrumb, previewEntryId, retryDirectory, searchQuery, selectNav, selectedId, setSearchQuery } = navigation;
   const { addTag, batchBusy, busyFileId, canRetryOperation, choosePaths, closePendingAction, confirmBatchRemove, confirmDelete, confirmFolderImport, confirmGroup, confirmRemove, confirmRename, confirmTags, createGroup, deleteGroup, dragActive, fileInputRef, folderInputRef, groupBusy, groupDraft, handleBatchFavorite, handleBatchGroup, handleBatchTags, handleCancelBatch, handleCancelImport, handleCopy, handleCopyLocation, handleDragLeave, handleDragOver, handleDrop, handleFavorite, handleOpenDefault, handleReveal, handleRetryBatch, handleUndo, openRepositionPicker, pendingAction, recursiveImportProgress, removeTag, renameName, renameGroup, renameValidation, requestBatchRemove, requestDelete, requestEditTags, requestRemove, requestRename, requestSetGroup, retryBatch, retryOperation, setGroupDraft, setRenameName, setTagInput, tagDraft, tagInput } = actions;
   const { floatingWindowError, floatingWindowRetrying, handleWindowAction, retryFloatingBall } = windowController;
+
+  useEffect(() => subscribeThemePreference(setThemeMode), []);
+
+  const handleCycleTheme = useCallback(() => {
+    setThemeMode((current) => {
+      const next = getNextThemeMode(current);
+      saveThemePreference(next);
+      return next;
+    });
+  }, []);
+
+  const handleSelectSidebarGroup = useCallback((groupId) => {
+    if (activeNav !== "library" || directoryView) selectNav("library");
+    setFilters((current) => {
+      const isSoleSelected = current.groupIds.length === 1 && current.groupIds[0] === groupId;
+      return { ...current, groupIds: isSoleSelected ? [] : [groupId] };
+    });
+  }, [activeNav, directoryView, selectNav]);
 
   const handlePreviewNavigate = useCallback((nextEntry) => {
     if (!nextEntry?.id || !previewEntriesRef.current.some((entry) => entry.id === nextEntry.id)) return;
@@ -391,11 +459,41 @@ function App() {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [navigation.previewEntryId, setSettingsOpen]);
 
+  const showUndoInToast = Boolean(toast && undoStatus && toast.tone === "success");
   useEffect(() => {
     if (!toast) return undefined;
-    const timeoutId = window.setTimeout(() => setToast(""), 3600);
+    const duration = showUndoInToast ? 5600 : 3600;
+    const timeoutId = window.setTimeout(() => setToast(null), duration);
     return () => window.clearTimeout(timeoutId);
-  }, [toast]);
+  }, [showUndoInToast, toast]);
+
+  const hasLibraryFiles = files.length > 0;
+  const activeSidebarGroupId = activeNav === "library" && !directoryView && filters.groupIds.length === 1
+    ? filters.groupIds[0]
+    : "";
+  const activeSidebarGroup = activeSidebarGroupId
+    ? groups.find((group) => group.id === activeSidebarGroupId)
+    : null;
+
+  const topbarHeading = directoryView ? (
+    <nav id="recent-title" className="folder-breadcrumbs" aria-label="文件夹路径" data-tauri-drag-region="false">
+      <button type="button" className="breadcrumb-button" onClick={() => openBreadcrumb(-1)}>
+        <ArrowLeft size={16} weight="bold" aria-hidden="true" />
+        <span>资料库</span>
+      </button>
+      {directoryView.trail.map((folder, itemIndex) => (
+        <span className="breadcrumb-segment" key={folder.id}>
+          <CaretRight size={13} weight="bold" aria-hidden="true" />
+          <button type="button" className="breadcrumb-button" onClick={() => openBreadcrumb(itemIndex)}>{folder.name}</button>
+        </span>
+      ))}
+    </nav>
+  ) : (
+    <div className="topbar-title-group">
+      <h1 id="recent-title">{activeSidebarGroup ? activeSidebarGroup.name : getNavigationLabel(activeNav)}</h1>
+      {activeSidebarGroup && <span className="topbar-subtitle">分组视图</span>}
+    </div>
+  );
 
   return (
     <div ref={appShellRef} className="app-shell">
@@ -405,50 +503,157 @@ function App() {
           <Minus size={14} weight="regular" />
         </button>
         <button type="button" data-tauri-drag-region="false" aria-label="最大化" title="最大化" onClick={() => void handleWindowAction("maximize")}>
-          <Square size={13} weight="regular" />
+          <Square size={12} weight="regular" />
         </button>
         <button type="button" data-tauri-drag-region="false" aria-label="关闭" title="关闭" className="window-close" onClick={() => void handleWindowAction("close")}>
-          <X size={16} weight="regular" />
+          <X size={15} weight="regular" />
         </button>
       </div>
 
       <aside className="sidebar" aria-label="主导航">
-        <div>
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true"><FolderOpen size={22} weight="regular" /></span>
+        <div className="sidebar-scroll">
+          <div className="brand" data-tauri-drag-region="deep">
+            <span className="brand-mark" aria-hidden="true"><FolderOpen size={19} weight="duotone" /></span>
             <span>本地资料工作台</span>
           </div>
           <nav className="primary-nav" aria-label="资料视图">
-            {NAV_ITEMS.map(({ key, label, icon: Icon }) => (
-              <button type="button" key={key} className={`nav-item ${activeNav === key ? "is-active" : ""}`} aria-current={activeNav === key ? "page" : undefined} onClick={() => selectNav(key)}>
-                <Icon size={23} weight={activeNav === key ? "fill" : "regular"} aria-hidden="true" />
-                <span>{label}</span>
-                <span className="nav-count" aria-label={`${getNavigationCount(files, key)} 项`}>{getNavigationCount(files, key)}</span>
-              </button>
-            ))}
+            {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
+              const count = getNavigationCount(files, key);
+              const isActive = activeNav === key && !activeSidebarGroupId;
+              return (
+                <button
+                  type="button"
+                  key={key}
+                  className={`nav-item ${isActive ? "is-active" : ""}`}
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => {
+                    if (activeSidebarGroupId) setFilters((current) => ({ ...current, groupIds: [] }));
+                    selectNav(key);
+                  }}
+                >
+                  <Icon size={18} weight={isActive ? "fill" : "regular"} aria-hidden="true" />
+                  <span>{label}</span>
+                  <span className={`nav-count ${key === "invalid" && count > 0 ? "is-warning" : ""}`} aria-label={`${count} 项`}>{count}</span>
+                </button>
+              );
+            })}
             <button type="button" className="nav-item settings-nav-item" aria-busy={settingsLoading} onClick={() => settingsLoading ? showToast("正在读取设置，请稍候") : setSettingsOpen(true)}>
-              <GearSix size={23} weight="regular" aria-hidden="true" />
+              <GearSix size={18} weight="regular" aria-hidden="true" />
               <span>设置</span>
             </button>
           </nav>
+
+          <section className="sidebar-groups" aria-label="资料分组">
+            <div className="sidebar-section-header">
+              <span>分组</span>
+              <button type="button" className="sidebar-section-action" aria-label="管理或新建分组" title="管理分组" onClick={() => setGroupManagerOpen(true)}>
+                <Plus size={14} weight="bold" aria-hidden="true" />
+              </button>
+            </div>
+            {groups.length ? (
+              <div className="sidebar-group-list">
+                {groups.map((group) => {
+                  const groupCount = countEntriesInGroup(files, group.id);
+                  const isGroupActive = activeSidebarGroupId === group.id;
+                  return (
+                    <button
+                      type="button"
+                      key={group.id}
+                      className={`nav-item nav-group-item ${isGroupActive ? "is-active" : ""}`}
+                      aria-pressed={isGroupActive}
+                      onClick={() => handleSelectSidebarGroup(group.id)}
+                    >
+                      <FolderSimple size={16} weight={isGroupActive ? "fill" : "regular"} aria-hidden="true" />
+                      <span className="nav-group-name">{group.name}</span>
+                      <span className="nav-count">{groupCount}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <button type="button" className="sidebar-group-empty" onClick={() => setGroupManagerOpen(true)}>
+                <Plus size={13} weight="bold" aria-hidden="true" />
+                <span>创建第一个分组</span>
+              </button>
+            )}
+          </section>
+
           <button type="button" className="nav-item mobile-more-nav" aria-busy={settingsLoading} onClick={() => settingsLoading ? showToast("正在读取设置，请稍候") : setSettingsOpen(true)}>
-            <DotsThree size={23} weight="bold" aria-hidden="true" />
+            <DotsThree size={20} weight="bold" aria-hidden="true" />
             <span>更多</span>
           </button>
         </div>
+
         <div className="sidebar-bottom">
-          <button type="button" className="nav-item" onClick={() => void choosePaths("folder")}>
-            <FolderOpen size={23} weight="regular" aria-hidden="true" />
-            <span>打开本地文件夹</span>
+          <button
+            type="button"
+            className="nav-item sidebar-utility-item"
+            title={`外观主题：${getThemeModeLabel(themeMode)}（点击切换）`}
+            onClick={handleCycleTheme}
+          >
+            <ThemeModeIcon mode={themeMode} />
+            <span>{getThemeModeLabel(themeMode)}</span>
+          </button>
+          <button
+            type="button"
+            className="nav-item sidebar-utility-item"
+            aria-busy={settingsLoading}
+            onClick={() => settingsLoading ? showToast("正在读取设置，请稍候") : setSettingsOpen(true)}
+          >
+            <GearSix size={18} weight="regular" aria-hidden="true" />
+            <span>应用设置</span>
           </button>
         </div>
       </aside>
 
-      <main className="main-content">
-        <header className="page-header" data-tauri-drag-region="deep">
-          <div className="page-header-row" data-tauri-drag-region="deep">
-            <h1>把资料放进一个可检索的本地库</h1>
-            <OperationCenter records={operations.records} files={files} loading={operations.historyLoading} warning={operations.historyWarning} onClear={operations.clearHistory} onRetry={retryOperation} canRetry={canRetryOperation} />
+      <main
+        className={`main-content ${dragActive ? "is-drag-active" : ""}`}
+        onDrop={handleDrop}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+      >
+        <header className="app-topbar" data-tauri-drag-region="deep">
+          <div className="app-topbar-left" data-tauri-drag-region="deep">
+            {topbarHeading}
+          </div>
+          <div className="app-topbar-actions" data-tauri-drag-region="false">
+            {hasLibraryFiles && (
+              <>
+                <button
+                  type="button"
+                  className="topbar-button topbar-button-secondary"
+                  data-testid="choose-file"
+                  aria-keyshortcuts="Control+O"
+                  title="选择文件导入 (Ctrl+O)"
+                  onClick={() => void choosePaths("file")}
+                  disabled={indexing}
+                >
+                  <UploadSimple size={15} weight="bold" aria-hidden="true" />
+                  <span>选择文件</span>
+                </button>
+                <button
+                  type="button"
+                  className="topbar-button topbar-button-primary"
+                  data-testid="import-folder"
+                  aria-keyshortcuts="Control+Shift+O"
+                  title="导入本地文件夹 (Ctrl+Shift+O)"
+                  onClick={() => void choosePaths("folder")}
+                  disabled={indexing}
+                >
+                  <FolderOpen size={15} weight="bold" aria-hidden="true" />
+                  <span>导入文件夹</span>
+                </button>
+              </>
+            )}
+            <OperationCenter
+              records={operations.records}
+              files={files}
+              loading={operations.historyLoading}
+              warning={operations.historyWarning}
+              onClear={operations.clearHistory}
+              onRetry={retryOperation}
+              canRetry={canRetryOperation}
+            />
           </div>
         </header>
 
@@ -457,7 +662,7 @@ function App() {
             <WarningCircle size={18} weight="fill" aria-hidden="true" />
             <span>{floatingWindowError}</span>
             <button type="button" onClick={() => void retryFloatingBall()} disabled={floatingWindowRetrying}>
-              <ArrowClockwise size={16} weight="bold" aria-hidden="true" />
+              <ArrowClockwise size={15} weight="bold" aria-hidden="true" />
               <span>{floatingWindowRetrying ? "重试中..." : "重试"}</span>
             </button>
           </div>
@@ -472,12 +677,25 @@ function App() {
             </div>
             <div className="index-recovery-actions">
               <button type="button" onClick={index.handleRefreshIndex} disabled={refreshing}>
-                <ArrowClockwise size={16} aria-hidden="true" />刷新核对
+                <ArrowClockwise size={15} aria-hidden="true" />刷新核对
               </button>
-              {indexRecovery.pendingFileIds?.length > 0 && <select aria-label="选择待核对资料" value="" onChange={(event) => { const id = event.target.value; navigation.focusEntry(id); setDetailsEntryId(id); }}>
-                <option value="" disabled>核对资料 ({indexRecovery.pendingOperations})</option>
-                {indexRecovery.pendingFileIds.map((id) => { const file = files.find((entry) => entry.id === id); return file && <option key={id} value={id}>{file.name}</option>; })}
-              </select>}
+              {indexRecovery.pendingFileIds?.length > 0 && (
+                <select
+                  aria-label="选择待核对资料"
+                  value=""
+                  onChange={(event) => {
+                    const id = event.target.value;
+                    navigation.focusEntry(id);
+                    setDetailsEntryId(id);
+                  }}
+                >
+                  <option value="" disabled>核对资料 ({indexRecovery.pendingOperations})</option>
+                  {indexRecovery.pendingFileIds.map((id) => {
+                    const file = files.find((entry) => entry.id === id);
+                    return file && <option key={id} value={id}>{file.name}</option>;
+                  })}
+                </select>
+              )}
               <button type="button" onClick={index.exportIndexDiagnostic} disabled={diagnosticExporting}>
                 {diagnosticExporting ? "导出中..." : "导出诊断"}
               </button>
@@ -488,31 +706,63 @@ function App() {
           </div>
         )}
 
-        <section className={`drop-zone ${files.length ? "has-library-files" : ""} ${dragActive ? "is-dragging" : ""}`} data-tauri-drag-region="false" data-testid="drop-zone" onDrop={handleDrop} onDragOver={handleDragOver} onDragLeave={handleDragLeave}>
-          <div className="drop-zone-icon" aria-hidden="true"><FolderOpen size={42} weight="regular" /></div>
-          <h2>{recursiveImportProgress ? "正在扫描文件夹..." : indexing ? "正在建立本地索引..." : dragActive ? "松开鼠标即可登记资料" : files.length ? "继续添加资料或拖放到这里" : "将文件或文件夹拖到这里"}</h2>
-          {recursiveImportProgress && (
-            <div className="recursive-import-progress" role="status" aria-live="polite">
-              <progress aria-label="递归导入进度" />
-              <span>已检查 {recursiveImportProgress.scannedCount} 项，发现 {recursiveImportProgress.candidateCount} 个文件，已准备 {recursiveImportProgress.acceptedCount} 项，跳过 {recursiveImportProgress.skippedCount} 项{recursiveImportProgress.currentName ? `：${recursiveImportProgress.currentName}` : ""}</span>
-              <button type="button" className="text-button" onClick={() => void handleCancelImport()}>取消扫描</button>
+        {hasLibraryFiles && (recursiveImportProgress || indexing) && (
+          <div className="import-progress-banner" role="status" aria-live="polite" data-tauri-drag-region="false">
+            <div className="import-progress-copy">
+              <strong>{recursiveImportProgress ? "正在扫描文件夹..." : "正在建立本地索引..."}</strong>
+              {recursiveImportProgress && (
+                <span>
+                  已检查 {recursiveImportProgress.scannedCount} 项，发现 {recursiveImportProgress.candidateCount} 个文件，已准备 {recursiveImportProgress.acceptedCount} 项，跳过 {recursiveImportProgress.skippedCount} 项{recursiveImportProgress.currentName ? `：${recursiveImportProgress.currentName}` : ""}
+                </span>
+              )}
             </div>
-          )}
-          <div className="drop-actions">
-            <button type="button" className="button button-primary" data-testid="import-folder" aria-keyshortcuts="Control+Shift+O" onClick={() => void choosePaths("folder")} disabled={indexing}>
-              <FolderOpen size={19} weight="regular" aria-hidden="true" /><span>导入文件夹</span>
-            </button>
-            <button type="button" className="button button-secondary" data-testid="choose-file" aria-keyshortcuts="Control+O" onClick={() => void choosePaths("file")} disabled={indexing}>
-              <UploadSimple size={19} weight="regular" aria-hidden="true" /><span>选择文件</span>
-            </button>
+            <progress aria-label="导入进度" />
+            {recursiveImportProgress && (
+              <button type="button" className="text-button" onClick={() => void handleCancelImport()}>取消扫描</button>
+            )}
           </div>
-        </section>
+        )}
+
+        {!hasLibraryFiles && (
+          <section className={`drop-zone ${dragActive ? "is-dragging" : ""}`} data-tauri-drag-region="false" data-testid="drop-zone">
+            <div className="drop-zone-icon" aria-hidden="true"><FolderOpen size={36} weight="duotone" /></div>
+            <h2>{recursiveImportProgress ? "正在扫描文件夹..." : indexing ? "正在建立本地索引..." : dragActive ? "松开鼠标即可登记资料" : "把资料放进一个可检索的本地库"}</h2>
+            <p className="drop-zone-subtitle">将文件或文件夹拖放到此处，仅登记路径与元数据，不复制或修改原文件</p>
+            {recursiveImportProgress && (
+              <div className="recursive-import-progress" role="status" aria-live="polite">
+                <progress aria-label="递归导入进度" />
+                <span>已检查 {recursiveImportProgress.scannedCount} 项，发现 {recursiveImportProgress.candidateCount} 个文件，已准备 {recursiveImportProgress.acceptedCount} 项，跳过 {recursiveImportProgress.skippedCount} 项{recursiveImportProgress.currentName ? `：${recursiveImportProgress.currentName}` : ""}</span>
+                <button type="button" className="text-button" onClick={() => void handleCancelImport()}>取消扫描</button>
+              </div>
+            )}
+            <div className="drop-actions">
+              <button type="button" className="button button-primary" data-testid="import-folder" aria-keyshortcuts="Control+Shift+O" onClick={() => void choosePaths("folder")} disabled={indexing}>
+                <FolderOpen size={18} weight="bold" aria-hidden="true" /><span>导入文件夹</span>
+              </button>
+              <button type="button" className="button button-secondary" data-testid="choose-file" aria-keyshortcuts="Control+O" onClick={() => void choosePaths("file")} disabled={indexing}>
+                <UploadSimple size={18} weight="bold" aria-hidden="true" /><span>选择文件</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {hasLibraryFiles && dragActive && (
+          <div className="drop-overlay" data-testid="drop-zone" role="status" aria-live="polite">
+            <div className="drop-overlay-card">
+              <FolderOpen size={40} weight="duotone" aria-hidden="true" />
+              <strong>松开鼠标即可登记资料</strong>
+              <span>支持文件与文件夹，仅保存本地路径索引</span>
+            </div>
+          </div>
+        )}
 
         <LibraryPanel
           files={files}
           isTauriRuntime={IS_TAURI_RUNTIME}
           indexRevision={latestRevision}
           groups={groups}
+          filters={filters}
+          onFiltersChange={setFilters}
           activeNav={activeNav}
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
@@ -620,7 +870,28 @@ function App() {
       <input ref={folderInputRef} className="hidden-input" type="file" multiple webkitdirectory="true" directory="true" onChange={(event) => { actions.addBrowserFiles(event.target.files); event.target.value = ""; }} aria-hidden="true" tabIndex={-1} />
       <input ref={fileInputRef} className="hidden-input" type="file" multiple onChange={(event) => { actions.addBrowserFiles(event.target.files); event.target.value = ""; }} aria-hidden="true" tabIndex={-1} />
 
-      {toast && <div className="toast" role="status"><CheckCircle size={18} weight="fill" aria-hidden="true" /><span>{toast}</span></div>}
+      {toast && (
+        <div className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"}>
+          <ToastIcon tone={toast.tone} />
+          <span>{toast.message}</span>
+          {showUndoInToast && (
+            <button
+              type="button"
+              className="toast-action-button"
+              onClick={() => {
+                setToast(null);
+                void handleUndo();
+              }}
+            >
+              <ArrowCounterClockwise size={14} weight="bold" aria-hidden="true" />
+              <span>撤销</span>
+            </button>
+          )}
+          <button type="button" className="toast-close-button" aria-label="关闭通知" onClick={() => setToast(null)}>
+            <X size={14} weight="bold" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

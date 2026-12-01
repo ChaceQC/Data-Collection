@@ -1,23 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft,
   ArrowClockwise,
   CaretDown,
   CaretLeft,
   CaretRight,
   CaretUp,
   Clock,
-  FileDoc,
-  FileImage,
-  FilePdf,
-  FileText,
-  FileVideo,
-  FileXls,
-  FolderSimple,
   MagnifyingGlass,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
+import { FileTypeIcon } from "../../components/FileTypeIcon.jsx";
 import { BulkLibraryToolbar } from "./LibraryActions";
 import { LibraryRowActions } from "./LibraryRowActionMenu.jsx";
 import { useMetadataSearchController } from "./useMetadataSearchController.js";
@@ -56,27 +49,13 @@ import {
   sortEntries,
 } from "./libraryModel";
 
-function FileTypeIcon({ kind }) {
-  const iconByKind = {
-    doc: FileDoc,
-    docx: FileDoc,
-    pdf: FilePdf,
-    xlsx: FileXls,
-    image: FileImage,
-    video: FileVideo,
-    folder: FolderSimple,
-    markdown: FileText,
-    text: FileText,
-    other: FileText,
-  };
-  const Icon = iconByKind[kind] || FileText;
-  return <span className={`file-type-icon file-type-icon-${kind}`} aria-hidden="true"><Icon size={25} weight="regular" /></span>;
-}
 export function LibraryPanel({
   files,
   isTauriRuntime = false,
   indexRevision = 0,
   groups = [],
+  filters: controlledFilters,
+  onFiltersChange,
   activeNav,
   searchQuery,
   onSearchQueryChange,
@@ -144,7 +123,10 @@ export function LibraryPanel({
   onTagFilter,
 }) {
   const [currentPage, setCurrentPage] = useState(1);
-  const [filters, setFilters] = useState({ type: "", tags: [], groupIds: [] });
+  const [uncontrolledFilters, setUncontrolledFilters] = useState({ type: "", tags: [], groupIds: [] });
+  const [contextMenuTarget, setContextMenuTarget] = useState(null);
+  const filters = controlledFilters ?? uncontrolledFilters;
+  const setFilters = onFiltersChange ?? setUncontrolledFilters;
   const headerCheckboxRef = useRef(null);
   const tableScrollRef = useRef(null);
   const selectionAnchorRef = useRef("");
@@ -230,6 +212,7 @@ export function LibraryPanel({
 
   useEffect(() => {
     selectionAnchorRef.current = "";
+    setContextMenuTarget(null);
   }, [contextKey]);
 
   useEffect(() => {
@@ -250,7 +233,7 @@ export function LibraryPanel({
     const tag = tagFilterRequest?.tag;
     if (!tag) return;
     setFilters((current) => current.tags.includes(tag) ? current : { ...current, tags: [...current.tags, tag] });
-  }, [tagFilterRequest]);
+  }, [setFilters, tagFilterRequest]);
 
   useEffect(() => {
     const groupIds = new Set(groups.map((group) => group.id));
@@ -258,7 +241,7 @@ export function LibraryPanel({
       const retained = current.groupIds.filter((groupId) => groupIds.has(groupId));
       return retained.length === current.groupIds.length ? current : { ...current, groupIds: retained };
     });
-  }, [groups]);
+  }, [groups, setFilters]);
 
   useEffect(() => {
     if (!previousContextKeyRef.current) {
@@ -306,7 +289,7 @@ export function LibraryPanel({
     if (focusRequest.scroll) {
       window.requestAnimationFrame(() => selectedRowRef.current?.scrollIntoView({ block: "nearest", behavior: "auto" }));
     }
-  }, [currentPage, filters, focusRequest, onFocusRequestHandled, pageSize, visibleFiles]);
+  }, [currentPage, filters, focusRequest, onFocusRequestHandled, pageSize, setFilters, visibleFiles]);
 
   useEffect(() => {
     const focusTargetPending = focusRequest?.fileId === selectedId
@@ -327,6 +310,16 @@ export function LibraryPanel({
       const filterKey = key.startsWith("tag:") ? "tags" : "groupIds";
       return { ...current, [filterKey]: current[filterKey].filter((item) => item !== value) };
     });
+  }
+
+  function handleHeaderSort(columnKey) {
+    if (!onSortChange) return;
+    if (sort.key === columnKey) {
+      onSortChange({ key: columnKey, direction: sort.direction === "asc" ? "desc" : "asc" });
+      return;
+    }
+    const defaultDirection = columnKey === "name" ? "asc" : "desc";
+    onSortChange({ key: columnKey, direction: defaultDirection });
   }
 
   function handleToggleSelection(fileId, shiftKey) {
@@ -361,50 +354,109 @@ export function LibraryPanel({
     handleToggleSelection(fileId, event.shiftKey);
   }
 
-  const heading = directoryView ? (
-    <nav id="recent-title" className="folder-breadcrumbs" aria-label="文件夹路径">
-      <button type="button" className="breadcrumb-button" onClick={() => onOpenBreadcrumb(-1)}><ArrowLeft size={17} weight="regular" /><span>资料库</span></button>
-      {directoryView.trail.map((folder, index) => (
-        <span className="breadcrumb-segment" key={folder.id}>
-          <CaretRight size={14} weight="regular" aria-hidden="true" />
-          <button type="button" className="breadcrumb-button" onClick={() => onOpenBreadcrumb(index)}>{folder.name}</button>
-        </span>
-      ))}
-    </nav>
-  ) : <h2 id="recent-title">{activeNav === "library" ? "资料库" : getNavigationLabel(activeNav)}</h2>;
+  function handleRowContextMenu(event, file) {
+    if (directoryView || busyFileId === file.id) return;
+    event.preventDefault();
+    onSelectionChange?.(file.id);
+    setContextMenuTarget({ fileId: file.id, x: event.clientX, y: event.clientY, nonce: Date.now() });
+  }
+
+  const renderSortableHeader = (columnKey, label) => {
+    const active = sort.key === columnKey;
+    return (
+      <button
+        type="button"
+        className={`table-sort-button ${active ? "is-active" : ""}`}
+        aria-label={`按${label}${active ? (sort.direction === "asc" ? "降序" : "升序") : "排序"}`}
+        onClick={() => handleHeaderSort(columnKey)}
+      >
+        <span>{label}</span>
+        {active && (sort.direction === "asc" ? <CaretUp size={12} weight="bold" aria-hidden="true" /> : <CaretDown size={12} weight="bold" aria-hidden="true" />)}
+      </button>
+    );
+  };
 
   return (
     <section className="recent-section" aria-labelledby="recent-title" data-tauri-drag-region="false">
-      <div className="section-heading-row">
-        {heading}
-        <div className="section-heading-actions">
-          <span className="result-count" aria-live="polite">显示 {visibleFiles.length} 项 / 共 {totalEntryCount} 项</span>
-          {onRefresh && <button type="button" className="icon-button" aria-label="刷新索引" aria-keyshortcuts="F5" title="刷新索引" aria-busy={refreshing} disabled={refreshing || !indexReady} onClick={onRefresh}><ArrowClockwise size={17} weight="bold" className={refreshing ? "is-spinning" : ""} aria-hidden="true" /></button>}
-        </div>
-      </div>
       {refreshError && <div className="inline-error" role="alert">{refreshError}</div>}
+
       <div className="library-toolbar">
         <div className="search-controls">
           <label className="search-field">
-            <MagnifyingGlass size={17} weight="regular" aria-hidden="true" />
+            <MagnifyingGlass size={16} weight="regular" aria-hidden="true" />
             <span className="sr-only">搜索资料</span>
-            <input ref={searchInputRef} maxLength={256} aria-label="搜索资料" aria-keyshortcuts="Control+F" value={searchQuery} placeholder={searchMode === SEARCH_MODES.content ? "搜索正文" : "搜索名称、类型、状态、位置或标签"} onChange={(event) => onSearchQueryChange(event.target.value)} />
-            {searchQuery && <button type="button" className="search-clear-button" aria-label="清空搜索" title="清空搜索" onClick={() => onSearchQueryChange("")}><X size={15} weight="bold" aria-hidden="true" /></button>}
+            <input
+              ref={searchInputRef}
+              maxLength={256}
+              aria-label="搜索资料"
+              aria-keyshortcuts="Control+F"
+              value={searchQuery}
+              placeholder={searchMode === SEARCH_MODES.content ? "搜索纯文本与 Markdown 正文..." : "搜索名称、类型、位置或标签..."}
+              onChange={(event) => onSearchQueryChange(event.target.value)}
+            />
+            {!searchQuery && <kbd className="search-kbd-hint" aria-hidden="true">Ctrl+F</kbd>}
+            {searchQuery && (
+              <button type="button" className="search-clear-button" aria-label="清空搜索" title="清空搜索" onClick={() => onSearchQueryChange("")}>
+                <X size={14} weight="bold" aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`regex-inline-button ${useRegex ? "is-active" : ""}`}
+              aria-label="使用正则表达式搜索"
+              aria-pressed={useRegex}
+              title={useRegex ? "已启用正则搜索（点击关闭）" : "启用正则表达式搜索"}
+              onClick={(event) => {
+                event.preventDefault();
+                onUseRegexChange?.(!useRegex);
+              }}
+            >
+              .*
+            </button>
           </label>
-          <div className="search-options" role="group" aria-label="搜索范围和方式">
-            <div className="search-mode-toggle" role="group" aria-label="搜索范围">
-              <button type="button" className={searchMode === SEARCH_MODES.metadata ? "is-active" : ""} aria-pressed={searchMode === SEARCH_MODES.metadata} onClick={() => onSearchModeChange?.(SEARCH_MODES.metadata)}>文件名和元数据</button>
-              <button type="button" className={searchMode === SEARCH_MODES.content ? "is-active" : ""} aria-pressed={searchMode === SEARCH_MODES.content} onClick={() => onSearchModeChange?.(SEARCH_MODES.content)}>正文</button>
-            </div>
-            <label className="regex-toggle"><input type="checkbox" checked={useRegex} onChange={(event) => onUseRegexChange?.(event.target.checked)} /><span>正则</span></label>
+          <div className="search-mode-toggle" role="group" aria-label="搜索范围">
+            <button type="button" className={searchMode === SEARCH_MODES.metadata ? "is-active" : ""} aria-pressed={searchMode === SEARCH_MODES.metadata} onClick={() => onSearchModeChange?.(SEARCH_MODES.metadata)}>元数据</button>
+            <button type="button" className={searchMode === SEARCH_MODES.content ? "is-active" : ""} aria-pressed={searchMode === SEARCH_MODES.content} onClick={() => onSearchModeChange?.(SEARCH_MODES.content)}>正文</button>
           </div>
         </div>
-        <LibraryFilterMenu files={files} groups={groups} filters={filters} onChange={setFilters} onManageGroups={onManageGroups} />
-        <div className="sort-controls">
-          <label className="sort-control"><span>排序</span><select aria-label="排序字段" value={sort.key} onChange={(event) => onSortChange({ ...sort, key: event.target.value })}>{SORT_OPTIONS.map((option) => <option value={option.key} key={option.key}>{option.label}</option>)}</select></label>
-          <button type="button" className="sort-direction-button" aria-label={sort.direction === "asc" ? "升序" : "降序"} title={sort.direction === "asc" ? "升序" : "降序"} onClick={() => onSortChange({ ...sort, direction: sort.direction === "asc" ? "desc" : "asc" })}>{sort.direction === "asc" ? <CaretUp size={17} weight="bold" aria-hidden="true" /> : <CaretDown size={17} weight="bold" aria-hidden="true" />}</button>
+
+        <div className="library-toolbar-right">
+          <LibraryFilterMenu files={files} groups={groups} filters={filters} onChange={setFilters} onManageGroups={onManageGroups} />
+          <div className="sort-controls">
+            <label className="sort-control">
+              <span className="sr-only">排序字段</span>
+              <select aria-label="排序字段" value={sort.key} onChange={(event) => onSortChange({ ...sort, key: event.target.value })}>
+                {SORT_OPTIONS.map((option) => <option value={option.key} key={option.key}>{option.label}</option>)}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="sort-direction-button"
+              aria-label={sort.direction === "asc" ? "升序" : "降序"}
+              title={sort.direction === "asc" ? "当前升序，点击切为降序" : "当前降序，点击切为升序"}
+              onClick={() => onSortChange({ ...sort, direction: sort.direction === "asc" ? "desc" : "asc" })}
+            >
+              {sort.direction === "asc" ? <CaretUp size={15} weight="bold" aria-hidden="true" /> : <CaretDown size={15} weight="bold" aria-hidden="true" />}
+            </button>
+          </div>
+          <span className="result-count" aria-live="polite">{visibleFiles.length} / {totalEntryCount}</span>
+          {onRefresh && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="刷新索引"
+              aria-keyshortcuts="F5"
+              title="刷新索引 (F5)"
+              aria-busy={refreshing}
+              disabled={refreshing || !indexReady}
+              onClick={onRefresh}
+            >
+              <ArrowClockwise size={16} weight="bold" className={refreshing ? "is-spinning" : ""} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
+
       {metadataSearchError && <div className="inline-error" role="alert">{metadataSearchError}</div>}
       {searchMode === SEARCH_MODES.content && searchQuery && contentSearchError && <div className="inline-error" role="alert">{contentSearchError}</div>}
       {searchMode === SEARCH_MODES.content && contentIndexStatus && (
@@ -416,61 +468,227 @@ export function LibraryPanel({
       )}
       {activeFilterChips.length > 0 && (
         <div className="active-filter-summary" role="group" aria-label="当前筛选条件">
-          <span className="active-filter-label">当前筛选</span>
+          <span className="active-filter-label">筛选</span>
           {activeFilterChips.map((chip) => (
             <button type="button" className="active-filter-chip" key={chip.key} onClick={() => clearFilter(chip.key, chip.value)}>
               <span>{chip.label}</span>
-              <X size={13} weight="bold" aria-hidden="true" />
+              <X size={12} weight="bold" aria-hidden="true" />
             </button>
           ))}
+          <button type="button" className="text-button active-filter-clear" onClick={() => setFilters({ type: "", tags: [], groupIds: [] })}>清空</button>
         </div>
       )}
 
-      {!directoryView && selectedIds.length > 0 && <BulkLibraryToolbar selectedIds={selectedIds} visibleSelectedCount={visibleSelectedCount} groups={groups} busy={batchBusy} retryBatch={retryBatch} undoStatus={undoStatus} onBatchFavorite={onBatchFavorite} onBatchGroup={onBatchGroup} onBatchTags={onBatchTags} onBatchRemove={onBatchRemove} onUndo={onUndo} onRetry={onRetryBatch} onCancelBatch={onCancelBatch} onClear={onClearSelection} />}
-
-      {!indexReady ? <EmptyState icon={<Clock size={28} weight="regular" />} title="正在读取本地索引" description="请稍候。" /> : directoryLoading ? <EmptyState icon={<Clock size={28} weight="regular" />} title="正在读取文件夹" description="请稍候。" /> : directoryError ? <div className="empty-state" role="alert"><WarningCircle size={28} weight="fill" aria-hidden="true" /><strong>无法进入文件夹</strong><span>{directoryError.message}</span><div className="empty-state-actions">{directoryError.retryable !== false && <button type="button" className="text-button" onClick={onRetryDirectory}>重新读取</button>}{onReposition && directoryError.folder && <button type="button" className="text-button" onClick={() => onReposition(directoryError.folder)}>重新定位</button>}<button type="button" className="text-button" onClick={() => onOpenBreadcrumb(-1)}>返回资料库</button></div></div> : metadataSearch.loading && searchMode === SEARCH_MODES.metadata && searchQuery ? <EmptyState icon={<Clock size={28} weight="regular" />} title="正在搜索资料" description="请稍候。" /> : contentSearchLoading && searchMode === SEARCH_MODES.content && searchQuery ? <EmptyState icon={<Clock size={28} weight="regular" />} title="正在搜索正文" description="请稍候。" /> : visibleFiles.length ? (
-        <div className="file-table">
+      {!indexReady ? (
+        <EmptyState icon={<Clock size={28} weight="regular" />} title="正在读取本地索引" description="请稍候。" />
+      ) : directoryLoading ? (
+        <EmptyState icon={<Clock size={28} weight="regular" />} title="正在读取文件夹" description="请稍候。" />
+      ) : directoryError ? (
+        <div className="empty-state" role="alert">
+          <WarningCircle size={28} weight="fill" aria-hidden="true" />
+          <strong>无法进入文件夹</strong>
+          <span>{directoryError.message}</span>
+          <div className="empty-state-actions">
+            {directoryError.retryable !== false && <button type="button" className="text-button" onClick={onRetryDirectory}>重新读取</button>}
+            {onReposition && directoryError.folder && <button type="button" className="text-button" onClick={() => onReposition(directoryError.folder)}>重新定位</button>}
+            <button type="button" className="text-button" onClick={() => onOpenBreadcrumb(-1)}>返回资料库</button>
+          </div>
+        </div>
+      ) : metadataSearch.loading && searchMode === SEARCH_MODES.metadata && searchQuery ? (
+        <EmptyState icon={<Clock size={28} weight="regular" />} title="正在搜索资料" description="请稍候。" />
+      ) : contentSearchLoading && searchMode === SEARCH_MODES.content && searchQuery ? (
+        <EmptyState icon={<Clock size={28} weight="regular" />} title="正在搜索正文" description="请稍候。" />
+      ) : visibleFiles.length ? (
+        <div className={`file-table ${!directoryView && selectedIds.length > 0 ? "has-bulk-bar" : ""}`}>
           <div ref={tableScrollRef} className="file-table-scroll" data-testid="recent-list">
             <table className="file-table-grid">
               <caption className="sr-only">{directoryView ? "当前文件夹内容" : getNavigationLabel(activeNav)}，显示 {visibleFiles.length} 项，共 {totalEntryCount} 项</caption>
               <thead>
                 <tr className="file-row file-row-header">
-                  <th scope="col" className="file-selection-cell">{!directoryView && <input ref={headerCheckboxRef} type="checkbox" aria-label="选择当前页资料" checked={allPageSelected} onChange={() => handleSelectPage(selectablePageIds, !allPageSelected)} />}</th>
-                  <th scope="col">名称</th><th scope="col">类型</th><th scope="col">分组</th><th scope="col">大小</th><th scope="col">状态</th><th scope="col">修改时间</th><th scope="col" className="file-actions-header">操作</th>
+                  <th scope="col" className="file-selection-cell">
+                    {!directoryView && (
+                      <input
+                        ref={headerCheckboxRef}
+                        type="checkbox"
+                        aria-label="选择当前页资料"
+                        checked={allPageSelected}
+                        onChange={() => handleSelectPage(selectablePageIds, !allPageSelected)}
+                      />
+                    )}
+                  </th>
+                  <th scope="col">{renderSortableHeader("name", "名称")}</th>
+                  <th scope="col">类型</th>
+                  <th scope="col">分组</th>
+                  <th scope="col">{renderSortableHeader("size", "大小")}</th>
+                  <th scope="col">{renderSortableHeader("modifiedAt", "修改时间")}</th>
+                  <th scope="col" className="file-actions-header">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {page.entries.map((file) => (
-                  <tr ref={(element) => { if (selectedId === file.id) selectedRowRef.current = element; }} data-entry-id={file.id} className={`file-row ${selectedId === file.id ? "is-selected" : ""}`} key={file.id} tabIndex={0} aria-selected={selectedId === file.id} onClick={() => onRowClick(file)} onKeyDown={(event) => onRowKeyDown(event, file)}>
-                    <td className="file-selection-cell" data-label="选择"><input type="checkbox" aria-label={`选择 ${file.name}`} checked={selectedIdSet.has(file.id)} disabled={batchBusy || Boolean(directoryView)} onKeyDown={(event) => handleSelectionKeyDown(file.id, event)} onClick={(event) => handleSelectionClick(file.id, event)} onChange={() => {}} /></td>
-                    <th scope="row" data-label="名称">
-                      <div className="file-name-cell">
-                        <FileTypeIcon kind={file.kind} />
-                        <div className="file-name-stack">
-                          <span className="file-name" title={file.name}>{file.name}</span>
-                          {duplicateIds.has(file.id) && <span className="file-parent-summary" title={getParentSummary(file, directoryView)}>位于 {getParentSummary(file, directoryView)}</span>}
-                          <EntryLocation entry={file} directoryView={directoryView} onCopy={onCopyLocation} onReveal={onReveal} />
-                           <EntryMetadata entry={file} onTagClick={onTagFilter} />
-                           <SearchHitSummary entry={file} searchMode={searchMode} searchResult={contentResultById.get(file.id)} metadataSearchResult={activeMetadataSearchResult} metadataSearchHit={metadataResultById.get(file.id)} searchQuery={searchQuery} useRegex={useRegex} directoryView={directoryView} groups={groups} />
+                {page.entries.map((file) => {
+                  const isChecked = selectedIdSet.has(file.id);
+                  return (
+                    <tr
+                      ref={(element) => { if (selectedId === file.id) selectedRowRef.current = element; }}
+                      data-entry-id={file.id}
+                      className={`file-row ${selectedId === file.id ? "is-selected" : ""} ${isChecked ? "is-checked" : ""} ${file.invalid ? "is-invalid" : ""}`}
+                      key={file.id}
+                      tabIndex={0}
+                      aria-selected={selectedId === file.id}
+                      onClick={() => onRowClick(file)}
+                      onKeyDown={(event) => onRowKeyDown(event, file)}
+                      onContextMenu={(event) => handleRowContextMenu(event, file)}
+                    >
+                      <td className="file-selection-cell" data-label="选择">
+                        <input
+                          type="checkbox"
+                          aria-label={`选择 ${file.name}`}
+                          checked={isChecked}
+                          disabled={batchBusy || Boolean(directoryView)}
+                          onKeyDown={(event) => handleSelectionKeyDown(file.id, event)}
+                          onClick={(event) => handleSelectionClick(file.id, event)}
+                          onChange={() => {}}
+                        />
+                      </td>
+                      <th scope="row" data-label="名称">
+                        <div className="file-name-cell">
+                          <FileTypeIcon kind={file.kind} name={file.name} size={20} />
+                          <div className="file-name-stack">
+                            <div className="file-name-heading">
+                              <span className="file-name" title={file.name}>{file.name}</span>
+                              {file.invalid && (
+                                <button
+                                  type="button"
+                                  className="reposition-button reposition-button-invalid"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onReposition(file);
+                                  }}
+                                >
+                                  路径失效 · 重新定位
+                                </button>
+                              )}
+                            </div>
+                            <div className="file-name-subrow">
+                              {duplicateIds.has(file.id) && (
+                                <span className="file-parent-summary" title={getParentSummary(file, directoryView)}>
+                                  位于 {getParentSummary(file, directoryView)}
+                                </span>
+                              )}
+                              <EntryLocation entry={file} directoryView={directoryView} onCopy={onCopyLocation} onReveal={onReveal} />
+                              <EntryMetadata entry={file} onTagClick={onTagFilter} />
+                            </div>
+                            <SearchHitSummary
+                              entry={file}
+                              searchMode={searchMode}
+                              searchResult={contentResultById.get(file.id)}
+                              metadataSearchResult={activeMetadataSearchResult}
+                              metadataSearchHit={metadataResultById.get(file.id)}
+                              searchQuery={searchQuery}
+                              useRegex={useRegex}
+                              directoryView={directoryView}
+                              groups={groups}
+                            />
+                          </div>
                         </div>
-                      </div>
-                    </th>
-                    <td className="file-type" data-label="类型" title={getDisplayType(file)}>{getDisplayType(file)}</td>
-                    <td className="file-group-cell" data-label="分组">{getGroupName(file, groups)}</td>
-                    <td className="file-size" data-label="大小">{file.kind === "folder" ? "—" : formatFileSize(file.size)}</td>
-                    <td data-label="状态"><div className={`file-status ${file.invalid ? "status-invalid" : "status-registered"}`}>
-                      {file.invalid ? <button type="button" className="reposition-button reposition-button-invalid" onClick={(event) => { event.stopPropagation(); onReposition(file); }}>{file.status} · 重新定位</button> : <span>{file.status}</span>}
-                    </div></td>
-                    <td className="file-modified" data-label="修改时间">{getModifiedLabel(file)}</td>
-                    <td className="file-actions-cell" data-label="操作"><LibraryRowActions file={file} persistent={!directoryView} contextKey={contextKey} busy={busyFileId === file.id} onFavorite={onFavorite} onRemove={onRemove} onCopy={onCopy} onRename={onRename} onDelete={onDelete} onOpenDefault={onOpenDefault} onReveal={onReveal} onDetails={onDetails} onEditTags={onEditTags} onSetGroup={onSetGroup} /></td>
-                  </tr>
-                ))}
+                      </th>
+                      <td className="file-type" data-label="类型" title={getDisplayType(file)}>{getDisplayType(file)}</td>
+                      <td className="file-group-cell" data-label="分组">
+                        <span className={`group-badge ${file.groupId ? "has-group" : ""}`}>{getGroupName(file, groups)}</span>
+                      </td>
+                      <td className="file-size" data-label="大小">{file.kind === "folder" ? "—" : formatFileSize(file.size)}</td>
+                      <td className="file-modified" data-label="修改时间">{getModifiedLabel(file)}</td>
+                      <td className="file-actions-cell" data-label="操作">
+                        <LibraryRowActions
+                          file={file}
+                          persistent={!directoryView}
+                          contextKey={contextKey}
+                          busy={busyFileId === file.id}
+                          contextMenuPoint={contextMenuTarget?.fileId === file.id ? contextMenuTarget : null}
+                          onContextMenuClosed={() => setContextMenuTarget((current) => current?.fileId === file.id ? null : current)}
+                          onFavorite={onFavorite}
+                          onRemove={onRemove}
+                          onCopy={onCopy}
+                          onRename={onRename}
+                          onDelete={onDelete}
+                          onOpenDefault={onOpenDefault}
+                          onReveal={onReveal}
+                          onDetails={onDetails}
+                          onEditTags={onEditTags}
+                          onSetGroup={onSetGroup}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          {page.pageCount > 1 && <nav className="pagination" aria-label="分页"><button type="button" className="pagination-button" aria-label="上一页" title="上一页" disabled={page.page === 1} onClick={() => setCurrentPage((value) => Math.max(1, value - 1))}><CaretLeft size={16} weight="regular" aria-hidden="true" /><span>上一页</span></button><span className="pagination-status" aria-live="polite">第 {page.page} / {page.pageCount} 页 · 显示 {visibleFiles.length} 项</span><button type="button" className="pagination-button" aria-label="下一页" title="下一页" disabled={page.page === page.pageCount} onClick={() => setCurrentPage((value) => Math.min(page.pageCount, value + 1))}><span>下一页</span><CaretRight size={16} weight="regular" aria-hidden="true" /></button></nav>}
+          {page.pageCount > 1 && (
+            <nav className="pagination" aria-label="分页">
+              <button
+                type="button"
+                className="pagination-button"
+                aria-label="上一页"
+                title="上一页"
+                disabled={page.page === 1}
+                onClick={() => setCurrentPage((value) => Math.max(1, value - 1))}
+              >
+                <CaretLeft size={15} weight="bold" aria-hidden="true" />
+                <span>上一页</span>
+              </button>
+              <span className="pagination-status" aria-live="polite">第 {page.page} / {page.pageCount} 页 · 共 {visibleFiles.length} 项</span>
+              <button
+                type="button"
+                className="pagination-button"
+                aria-label="下一页"
+                title="下一页"
+                disabled={page.page === page.pageCount}
+                onClick={() => setCurrentPage((value) => Math.min(page.pageCount, value + 1))}
+              >
+                <span>下一页</span>
+                <CaretRight size={15} weight="bold" aria-hidden="true" />
+              </button>
+            </nav>
+          )}
         </div>
-      ) : <EmptyState icon={<MagnifyingGlass size={28} weight="regular" />} title={getEmptyTitle({ activeNav, directoryView, searchQuery, filters })} description={getEmptyDescription({ activeNav, directoryView, searchQuery, filters })} actions={getEmptyActions({ activeNav, directoryView, searchQuery, filters, onClearSearch, onClearFilters: () => setFilters({ type: "", tags: [], groupIds: [] }), onOpenBreadcrumb, onImport, onManageGroups })} />}
+      ) : (
+        <EmptyState
+          icon={<MagnifyingGlass size={28} weight="regular" />}
+          title={getEmptyTitle({ activeNav, directoryView, searchQuery, filters })}
+          description={getEmptyDescription({ activeNav, directoryView, searchQuery, filters })}
+          actions={getEmptyActions({
+            activeNav,
+            directoryView,
+            searchQuery,
+            filters,
+            onClearSearch,
+            onClearFilters: () => setFilters({ type: "", tags: [], groupIds: [] }),
+            onOpenBreadcrumb,
+            onImport,
+            onManageGroups,
+          })}
+        />
+      )}
+
+      {!directoryView && selectedIds.length > 0 && (
+        <BulkLibraryToolbar
+          selectedIds={selectedIds}
+          visibleSelectedCount={visibleSelectedCount}
+          groups={groups}
+          busy={batchBusy}
+          retryBatch={retryBatch}
+          undoStatus={undoStatus}
+          onBatchFavorite={onBatchFavorite}
+          onBatchGroup={onBatchGroup}
+          onBatchTags={onBatchTags}
+          onBatchRemove={onBatchRemove}
+          onUndo={onUndo}
+          onRetry={onRetryBatch}
+          onCancelBatch={onCancelBatch}
+          onClear={onClearSelection}
+        />
+      )}
     </section>
   );
 }

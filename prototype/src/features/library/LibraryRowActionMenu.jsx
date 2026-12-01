@@ -23,6 +23,8 @@ export function LibraryRowActions({
   persistent,
   contextKey,
   busy,
+  contextMenuPoint = null,
+  onContextMenuClosed,
   onFavorite,
   onRemove,
   onCopy,
@@ -36,6 +38,7 @@ export function LibraryRowActions({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPosition, setMenuPosition] = useState(null);
+  const [anchorPoint, setAnchorPoint] = useState(null);
   const menuRef = useRef(null);
   const menuTriggerRef = useRef(null);
   const menuId = useId();
@@ -46,21 +49,33 @@ export function LibraryRowActions({
   const closeMenu = useCallback((restoreFocus = true) => {
     setMenuOpen(false);
     setMenuPosition(null);
+    setAnchorPoint(null);
+    onContextMenuClosed?.();
     if (restoreFocus) window.requestAnimationFrame(() => menuTriggerRef.current?.focus());
-  }, []);
+  }, [onContextMenuClosed]);
 
-  const calculateMenuPosition = useCallback(() => {
-    const trigger = menuTriggerRef.current;
-    if (!trigger) return null;
+  const calculateMenuPosition = useCallback((pointOverride = anchorPoint) => {
     const menu = menuRef.current;
     const viewport = window.visualViewport;
-    return getRowActionMenuPosition(trigger.getBoundingClientRect(), {
+    let anchorRect = null;
+    if (pointOverride) {
+      anchorRect = {
+        left: pointOverride.x,
+        right: pointOverride.x + 2,
+        top: pointOverride.y,
+        bottom: pointOverride.y + 2,
+      };
+    } else if (menuTriggerRef.current) {
+      anchorRect = menuTriggerRef.current.getBoundingClientRect();
+    }
+    if (!anchorRect) return null;
+    return getRowActionMenuPosition(anchorRect, {
       viewportWidth: viewport?.width || window.innerWidth,
       viewportHeight: viewport?.height || window.innerHeight,
       menuWidth: menu?.offsetWidth || ROW_ACTION_MENU_WIDTH,
       menuHeight: menu?.scrollHeight || ROW_ACTION_MENU_ESTIMATED_HEIGHT,
     });
-  }, []);
+  }, [anchorPoint]);
 
   const updateMenuPosition = useCallback(() => {
     const nextPosition = calculateMenuPosition();
@@ -70,6 +85,13 @@ export function LibraryRowActions({
     }
     setMenuPosition((current) => positionsEqual(current, nextPosition) ? current : nextPosition);
   }, [calculateMenuPosition, closeMenu]);
+
+  useEffect(() => {
+    if (!contextMenuPoint || !persistent || busy) return;
+    setAnchorPoint(contextMenuPoint);
+    setMenuPosition(calculateMenuPosition(contextMenuPoint));
+    setMenuOpen(true);
+  }, [busy, calculateMenuPosition, contextMenuPoint, persistent]);
 
   useLayoutEffect(() => {
     if (!menuOpen) return undefined;
@@ -152,14 +174,14 @@ export function LibraryRowActions({
         disabled={busy}
         onClick={() => onFavorite(file)}
       >
-        <Star size={18} weight={isFavorite ? "fill" : "regular"} aria-hidden="true" />
+        <Star size={17} weight={isFavorite ? "fill" : "regular"} aria-hidden="true" />
       </button>
       <button
         type="button"
         className="row-action-button row-action-menu-trigger"
         ref={menuTriggerRef}
         aria-label="打开资料操作菜单"
-        title="更多操作"
+        title="更多操作（或右键行）"
         aria-haspopup="menu"
         aria-controls={menuId}
         aria-expanded={menuOpen}
@@ -167,12 +189,13 @@ export function LibraryRowActions({
         onClick={() => {
           if (menuOpen) closeMenu();
           else {
-            setMenuPosition(calculateMenuPosition());
+            setAnchorPoint(null);
+            setMenuPosition(calculateMenuPosition(null));
             setMenuOpen(true);
           }
         }}
       >
-        <DotsThree size={20} weight="bold" aria-hidden="true" />
+        <DotsThree size={19} weight="bold" aria-hidden="true" />
       </button>
       {menuOpen && menuPosition && typeof document !== "undefined" && createPortal(
         <div
@@ -219,17 +242,17 @@ export function LibraryRowActions({
 }
 
 function positionsEqual(left, right) {
-  return left?.left === right.left
-    && left?.top === right.top
-    && left?.width === right.width
-    && left?.maxHeight === right.maxHeight
-    && left?.placement === right.placement;
+  return left?.left === right?.left
+    && left?.top === right?.top
+    && left?.width === right?.width
+    && left?.maxHeight === right?.maxHeight
+    && left?.placement === right?.placement;
 }
 
 function MenuAction({ icon: Icon, label, danger = false, onClick }) {
   return (
     <button type="button" className={`row-action-menu-item ${danger ? "is-danger" : ""}`} role="menuitem" onClick={(event) => { event.stopPropagation(); onClick(); }}>
-      <Icon size={16} weight="regular" aria-hidden="true" />
+      <Icon size={15} weight="regular" aria-hidden="true" />
       <span>{label}</span>
     </button>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle,
   DownloadSimple,
@@ -24,11 +24,13 @@ import { useFloatingBallDrag } from "./useFloatingBallDrag.js";
 import { useFloatingBallRecords } from "./useFloatingBallRecords.js";
 import {
   DEFAULT_FLOATING_PLACEMENT,
-  FLOATING_BALL_CONSTANTS,
   getFloatingLibraryCountPresentation,
 } from "./floatingBallModel.js";
 
 const IS_TAURI_RUNTIME = canUseFloatingBallRuntime();
+const IDLE_DOCK_DELAY_MS = 2400;
+const HOVER_OPEN_DELAY_MS = 260;
+const HOVER_CLOSE_DELAY_MS = 320;
 
 export function FloatingBallWindow() {
   const [placement, setPlacement] = useState(DEFAULT_FLOATING_PLACEMENT);
@@ -36,10 +38,13 @@ export function FloatingBallWindow() {
   const [status, setStatus] = useState("idle");
   const [feedback, setFeedback] = useState("");
   const [actionBusyId, setActionBusyId] = useState("");
+  const [pinned, setPinned] = useState(false);
+  const [idleDocked, setIdleDocked] = useState(false);
   const placementRef = useRef(placement);
   const panelOpenRef = useRef(false);
   const nearRef = useRef(false);
   const feedbackTimerRef = useRef(null);
+  const idleTimerRef = useRef(null);
   const controllerDisposeTimerRef = useRef(null);
   const controllerRef = useRef(null);
   const openWindowRef = useRef(null);
@@ -50,14 +55,16 @@ export function FloatingBallWindow() {
 
   if (!controllerRef.current) {
     controllerRef.current = createFloatingBallHoverController({
-      openDelayMs: FLOATING_BALL_CONSTANTS.openDelayMs,
-      closeDelayMs: FLOATING_BALL_CONSTANTS.closeDelayMs,
+      openDelayMs: HOVER_OPEN_DELAY_MS,
+      closeDelayMs: HOVER_CLOSE_DELAY_MS,
       onStateChange: (nextState) => {
-        panelOpenRef.current = isFloatingPanelVisible(nextState);
+        const visible = isFloatingPanelVisible(nextState);
+        panelOpenRef.current = visible;
         setHoverState(nextState);
+        if (!visible) setPinned(false);
         setStatus((current) => current === "recording" || current === "moving" || current === "drag-over"
           ? current
-          : isFloatingPanelVisible(nextState) ? "near" : "idle");
+          : visible ? "near" : "idle");
       },
       onOpen: (context) => openWindowRef.current?.(context),
       onClose: (context) => closeWindowRef.current?.(context),
@@ -101,6 +108,22 @@ export function FloatingBallWindow() {
   hoverErrorRef.current = handleHoverError;
 
   useEffect(() => {
+    clearTimeout(idleTimerRef.current);
+    const canDockIdle = hoverState === "collapsed"
+      && status === "idle"
+      && !drag.moving
+      && !feedback;
+    if (!canDockIdle) {
+      setIdleDocked(false);
+      return undefined;
+    }
+    idleTimerRef.current = window.setTimeout(() => {
+      setIdleDocked(true);
+    }, IDLE_DOCK_DELAY_MS);
+    return () => clearTimeout(idleTimerRef.current);
+  }, [drag.moving, feedback, hoverState, status]);
+
+  useEffect(() => {
     if (!IS_TAURI_RUNTIME) return undefined;
     let disposed = false;
     const unlisten = [];
@@ -131,6 +154,7 @@ export function FloatingBallWindow() {
     controllerDisposeTimerRef.current = null;
     return () => {
       clearTimeout(feedbackTimerRef.current);
+      clearTimeout(idleTimerRef.current);
       clearTimeout(controllerDisposeTimerRef.current);
       controllerDisposeTimerRef.current = window.setTimeout(() => {
         hoverController.dispose();
@@ -159,6 +183,18 @@ export function FloatingBallWindow() {
     );
   }
 
+  const handleTogglePin = useCallback(() => {
+    setPinned((current) => {
+      const next = !current;
+      hoverController.setPinned(next);
+      return next;
+    });
+  }, [hoverController]);
+
+  const handleInteractionLockChange = useCallback((locked) => {
+    hoverController.setInteractionLock(locked);
+  }, [hoverController]);
+
   async function handleOpenFile(entry) {
     await openEntryInMain(entry, "locate");
   }
@@ -178,7 +214,7 @@ export function FloatingBallWindow() {
     setActionBusyId(entry.id);
     try {
       await openMainFromFloating(entry.id, action);
-      if (!await hoverController.explicitClose()) {
+      if (!pinned && !await hoverController.explicitClose()) {
         showFeedback("主窗口已打开，但悬浮球无法收起，请重试", "partial-error");
       }
     } catch (error) {
@@ -214,7 +250,7 @@ export function FloatingBallWindow() {
       return;
     }
     try {
-      if (!await hoverController.explicitClose()) return;
+      if (!pinned && !await hoverController.explicitClose()) return;
       await showMainWindow();
     } catch (error) {
       const message = typeof error === "string" ? error : error?.message;
@@ -223,6 +259,7 @@ export function FloatingBallWindow() {
   }
 
   function handlePointerEnter() {
+    setIdleDocked(false);
     hoverController.pointerEnter();
   }
 
@@ -231,11 +268,13 @@ export function FloatingBallWindow() {
   }
 
   const count = getFloatingLibraryCountPresentation(records.libraryCount, records.libraryCountStatus);
+  const edgeClass = placement?.mode === "edge" && placement.edge ? `edge-${placement.edge}` : "edge-free";
   const statusMark = status === "recorded" ? (
     <CheckCircle className="floating-ball-status-mark floating-ball-status-mark-success" size={14} weight="fill" aria-hidden="true" />
   ) : status === "partial-error" || status === "error" ? (
     <WarningCircle className="floating-ball-status-mark floating-ball-status-mark-error" size={14} weight="fill" aria-hidden="true" />
   ) : null;
+
   const panel = panelOpen && (!IS_TAURI_RUNTIME || geometry.layoutReady) ? (
     <FloatingBallPanel
       files={records.files}
@@ -251,12 +290,15 @@ export function FloatingBallWindow() {
       libraryCountStatus={records.libraryCountStatus}
       status={status}
       feedback={feedback}
+      pinned={pinned}
       favoriteBusyId={records.favoriteBusyId}
       actionBusyId={actionBusyId}
       onOpenFile={handleOpenFile}
       onPreviewFile={handlePreviewFile}
       onReveal={handleReveal}
       onToggleFavorite={records.handleFavorite}
+      onTogglePin={handleTogglePin}
+      onInteractionLockChange={handleInteractionLockChange}
       onOpenLibrary={handleOpenLibrary}
       onSearchChange={records.handleSearchInput}
       onFilterChange={records.handleFilterChange}
@@ -272,37 +314,43 @@ export function FloatingBallWindow() {
       onPointerLeave={handlePointerLeave}
     />
   ) : null;
+
   const ball = (
-    <button
-      type="button"
-      className={"floating-ball-trigger" + (drag.moving ? " is-moving" : "") + " status-" + status}
-      aria-label={feedback ? "悬浮球：" + feedback : "悬浮球，打开文件库（" + count.label + "）"}
-      title={feedback || "打开文件库"}
-      aria-expanded={panelOpen}
-      data-testid="floating-ball-trigger"
-      data-status={status}
-      data-library-count-state={count.state}
-      onPointerDown={drag.handleBallPointerDown}
-      onPointerMove={drag.handleBallPointerMove}
-      onPointerUp={drag.handleBallPointerUp}
-      onPointerCancel={drag.handleBallPointerCancel}
-      onClick={() => drag.handleBallClick(hoverController.toggle)}
-      onKeyDown={handleBallKeyDown}
-    >
-      {status === "recording" ? <SpinnerGap className="is-spinning" size={27} weight="bold" aria-hidden="true" /> : status === "drag-over" ? <DownloadSimple size={28} weight="bold" aria-hidden="true" /> : <Files size={28} weight="regular" aria-hidden="true" />}
-      {count.state !== "error" && (
-        <span className={"floating-ball-count-badge floating-ball-count-badge-" + count.state} aria-hidden="true" data-testid="floating-ball-count-badge">
-          {count.state === "loading" ? <SpinnerGap className="is-spinning" size={11} weight="bold" /> : count.display}
+    <div className={"floating-ball-slot" + (idleDocked ? " is-idle-docked" : "") + " " + edgeClass}>
+      <button
+        type="button"
+        className={"floating-ball-trigger" + (drag.moving ? " is-moving" : "") + (panelOpen ? " is-open" : "") + " status-" + status}
+        aria-label={feedback ? "悬浮球：" + feedback : "悬浮球，打开文件库（" + count.label + "）"}
+        title={feedback || `打开文件库（${count.label}）· 拖动调整位置 · 拖入文件快速收纳`}
+        aria-expanded={panelOpen}
+        data-testid="floating-ball-trigger"
+        data-status={status}
+        data-library-count-state={count.state}
+        onPointerDown={drag.handleBallPointerDown}
+        onPointerMove={drag.handleBallPointerMove}
+        onPointerUp={drag.handleBallPointerUp}
+        onPointerCancel={drag.handleBallPointerCancel}
+        onClick={() => drag.handleBallClick(hoverController.toggle)}
+        onKeyDown={handleBallKeyDown}
+      >
+        <span className="floating-ball-core-icon" aria-hidden="true">
+          {status === "recording" ? (
+            <SpinnerGap className="is-spinning" size={22} weight="bold" />
+          ) : status === "drag-over" ? (
+            <DownloadSimple size={22} weight="bold" />
+          ) : (
+            <Files size={22} weight="duotone" />
+          )}
         </span>
-      )}
-      {statusMark}
-      <span className="sr-only">{feedback || (status === "drag-over" ? "可放置文件" : "准备记录文件")}</span>
-    </button>
+        {statusMark}
+        <span className="sr-only">{feedback || (status === "drag-over" ? "可放置文件" : "准备记录文件")}</span>
+      </button>
+    </div>
   );
 
   return (
     <div
-      className={"floating-ball-window state-" + hoverState + (panelOpen ? " is-panel-open" : "") + (IS_TAURI_RUNTIME ? "" : " is-browser-demo") + " direction-" + geometry.direction}
+      className={"floating-ball-window state-" + hoverState + (panelOpen ? " is-panel-open" : "") + (IS_TAURI_RUNTIME ? "" : " is-browser-demo") + " direction-" + geometry.direction + " " + edgeClass}
       data-testid="floating-ball-window"
       data-status={status}
       data-library-count-state={count.state}
@@ -333,6 +381,7 @@ export function FloatingBallWindow() {
 
   function handleBrowserDragOver(event) {
     event.preventDefault();
+    setIdleDocked(false);
     if (status !== "recording") setStatus("drag-over");
   }
 

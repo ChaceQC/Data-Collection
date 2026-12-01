@@ -2,6 +2,7 @@ import { useRef } from "react";
 import {
   ArrowSquareOut,
   Copy,
+  Eye,
   FolderOpen,
   FolderSimple,
   PencilSimpleLine,
@@ -176,7 +177,7 @@ export function EntryDetailsDialog({
 
         <div className="entry-details-actions" role="group" aria-label="资料快捷操作">
           <DetailAction icon={Star} label={file.favorite ? "取消收藏" : "加入收藏"} disabled={busy} onClick={() => onFavorite?.(file)} />
-          <DetailAction icon={ArrowSquareOut} label={canPreview ? "预览资料" : "预览不可用"} disabled={busy || !canPreview} onClick={() => onPreview?.(file)} />
+          <DetailAction icon={Eye} label={canPreview ? "预览资料" : "预览不可用"} disabled={busy || !canPreview} onClick={() => onPreview?.(file)} />
           <DetailAction icon={Copy} label="复制位置" disabled={busy || !location.fullPath || location.fullPath === "登记文件夹"} onClick={() => onCopyLocation?.(file, directoryView)} />
           <DetailAction icon={FolderOpen} label={canReveal ? "定位文件" : "定位不可用"} disabled={busy || !canReveal} onClick={() => onReveal?.(file, directoryView)} />
           <DetailAction icon={ArrowSquareOut} label={canOpenDefault ? "默认程序打开" : "默认打开不可用"} disabled={busy || !canOpenDefault} onClick={() => onOpenDefault?.(file)} />

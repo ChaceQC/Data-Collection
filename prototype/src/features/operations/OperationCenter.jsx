@@ -26,11 +26,16 @@ const TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
 export function OperationCenter({ records = [], files = [], loading = false, warning = "", onClear, onRetry, canRetry }) {
   const [open, setOpen] = useState(false);
   const [expandedId, setExpandedId] = useState("");
+  const containerRef = useRef(null);
   const triggerRef = useRef(null);
   const activeCount = records.filter((record) => record.status === "in-progress").length;
 
   useEffect(() => {
     if (!open) return undefined;
+    function closeOnOutsidePointer(event) {
+      if (containerRef.current?.contains(event.target)) return;
+      setOpen(false);
+    }
     function closeOnEscape(event) {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.target?.closest?.("[role=\"dialog\"], [role=\"menu\"], .library-filter-menu[open]")) return;
@@ -39,8 +44,12 @@ export function OperationCenter({ records = [], files = [], loading = false, war
       setOpen(false);
       window.requestAnimationFrame(() => triggerRef.current?.focus());
     }
+    document.addEventListener("pointerdown", closeOnOutsidePointer, true);
     document.addEventListener("keydown", closeOnEscape, true);
-    return () => document.removeEventListener("keydown", closeOnEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer, true);
+      document.removeEventListener("keydown", closeOnEscape, true);
+    };
   }, [open]);
 
   function toggleRecord(id) {
@@ -48,7 +57,7 @@ export function OperationCenter({ records = [], files = [], loading = false, war
   }
 
   return (
-    <div className="operation-center" data-tauri-drag-region="false">
+    <div ref={containerRef} className="operation-center" data-tauri-drag-region="false">
       <button
         type="button"
         className="operation-center-trigger"
