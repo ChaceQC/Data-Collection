@@ -6,7 +6,7 @@
 
 本地资料工作台用于把分散在电脑中的文件和文件夹集中登记，提供统一的检索、排序、收藏、目录浏览和预览入口。应用遵循 local-first 原则：导入资料时默认只保存路径和文件元数据，不复制原文件，不上传用户内容，也不依赖后端服务或在线账号。
 
-当前发布版本为 `v0.3.43`，上一正式发布版本为 `v0.3.40`，历史基线为 `v0.3.16`。新计划阶段 C `0.3.43` 已完成代码、自动门禁、NSIS、本地合并和用户 Windows 11/Tauri/WebView2 原生验收，并已创建 Tag、发布 GitHub Release；浏览器自动化和本地安装包不替代原生验收。项目源码位于 [`prototype/`](prototype/)，根目录的计划和进度记录分别见 [`PROJECT_PLAN.md`](PROJECT_PLAN.md) 与 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。
+当前发布版本为 `v0.3.44`，上一正式发布版本为 `v0.3.43`，历史基线为 `v0.3.16`。`v0.3.44` 在 `v0.3.43` 基础上全面升级了主窗口与悬浮球的 UI 交互、明暗主题系统、悬浮球跨 DPI 原生拖拽与窗口边界稳定性，并修复了主窗口顶栏与窗口拖动区域重叠的问题；此前新计划阶段 C `0.3.43` 已完成代码、自动门禁、NSIS、本地合并和用户 Windows 11/Tauri/WebView2 原生验收，并已创建 Tag、发布 GitHub Release；浏览器自动化和本地安装包不替代原生验收。项目源码位于 [`prototype/`](prototype/)，根目录的计划和进度记录分别见 [`PROJECT_PLAN.md`](PROJECT_PLAN.md) 与 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。
 
 正式发布的 `0.3.16` 是此前版本的基线。上一正式发布版本 `v0.3.26` 新增了阶段 A-B 的多选上下文、列表滚动、portal 行菜单、紧凑导入条和活动筛选反馈，阶段 C 的预览失败恢复、相邻资料浏览和预览快捷操作，阶段 D 的单条标签/分组编辑、资料详情和分组删除确认，阶段 E 的操作中心、操作历史和设置冲突保护，阶段 F 的主窗口快捷键、Shift 范围选择、预览方向键、焦点隔离和响应式细节，阶段 G 的 v5 索引迁移、最近打开和悬浮球连续工作流，阶段 H 的 DOCX Worker、可取消清理和大型输出保护，阶段 I 的递归导入、导入策略、进度、取消、超时和安全上限，以及阶段 J 的纯文本/Markdown 正文索引、正则搜索、摘要高亮、增量同步、重建/清除和损坏隔离；这些新增能力的 Windows 11/Tauri 原生验收已由用户完成。
 
@@ -233,7 +233,7 @@ prototype/
 - 不把用户文件内容、真实路径、密钥、令牌或私钥写入日志、测试夹具和提交记录。
 - 新增代码、测试、构建或架构变化时同步更新 `PROJECT_PROGRESS.md`；计划性工作遵循 `PROJECT_PLAN.md`。
 - 提交前检查 `git status`、改动内容和 `git diff --check`，不要提交构建产物、缓存、真实资料或本地配置。
-- 版本号在前端 package、Tauri 配置和 Rust crate 入口保持一致，当前发布版本为 `v0.3.43`，上一正式发布版本为 `v0.3.40`，历史基线为 `v0.3.16`；新计划阶段 A-C 的 Windows 11/Tauri/WebView2 原生验收、Tag 和 Release 状态按 `PROJECT_PROGRESS.md` 记录。
+- 版本号在前端 package、Tauri 配置和 Rust crate 入口保持一致，当前发布版本为 `v0.3.44`，上一正式发布版本为 `v0.3.43`，历史基线为 `v0.3.16`；各版本的 Windows 11/Tauri/WebView2 原生验收、Tag 和 Release 状态按 `PROJECT_PROGRESS.md` 记录。
 
 ## 参考文档
 

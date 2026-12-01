@@ -104,7 +104,10 @@ pub fn rect_for_cursor(
     }
 }
 
-pub fn select_monitor_for_rect(rect: PhysicalRect, monitors: &[DragMonitor]) -> Option<&DragMonitor> {
+pub fn select_monitor_for_rect(
+    rect: PhysicalRect,
+    monitors: &[DragMonitor],
+) -> Option<&DragMonitor> {
     if monitors.is_empty() {
         return None;
     }
@@ -131,15 +134,16 @@ pub fn select_monitor_for_rect(rect: PhysicalRect, monitors: &[DragMonitor]) -> 
     })
 }
 
-pub fn compute_drag_step<'a>(
+pub fn compute_drag_step(
     cursor: (i32, i32),
     anchor_ratio: (f64, f64),
     current_scale: f64,
-    monitors: &'a [DragMonitor],
+    monitors: &[DragMonitor],
     ball_size_dip: f64,
-) -> (PhysicalRect, f64, Option<&'a DragMonitor>) {
+) -> (PhysicalRect, f64, Option<&DragMonitor>) {
     let safe_current_scale = valid_scale(current_scale);
-    let candidate_current = rect_for_cursor(cursor, anchor_ratio, safe_current_scale, ball_size_dip);
+    let candidate_current =
+        rect_for_cursor(cursor, anchor_ratio, safe_current_scale, ball_size_dip);
     let Some(owner_current) = select_monitor_for_rect(candidate_current, monitors) else {
         return (candidate_current, safe_current_scale, None);
     };
@@ -346,8 +350,8 @@ fn snapshot_initial_drag_state<R: Runtime>(
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let cursor = get_cursor_position_windows()
-                    .ok_or_else(|| "无法读取鼠标位置".to_string())?;
+                let cursor =
+                    get_cursor_position_windows().ok_or_else(|| "无法读取鼠标位置".to_string())?;
                 let hwnd = win
                     .hwnd()
                     .map_err(|_| "无法获取悬浮球窗口句柄".to_string())?
@@ -673,8 +677,13 @@ mod tests {
         let mut scale_transitions = 0;
 
         for cursor_x in 1820..=2020 {
-            let (rect, next_scale, _) =
-                compute_drag_step((cursor_x, 540), anchor, current_scale, &monitors, BALL_SIZE_DIP);
+            let (rect, next_scale, _) = compute_drag_step(
+                (cursor_x, 540),
+                anchor,
+                current_scale,
+                &monitors,
+                BALL_SIZE_DIP,
+            );
             if (next_scale - current_scale).abs() > 1e-4 {
                 scale_transitions += 1;
                 current_scale = next_scale;
@@ -708,8 +717,13 @@ mod tests {
         let mut previous_anchor_x: Option<f64> = None;
 
         for cursor_x in 1840..=2000 {
-            let (rect, next_scale, _) =
-                compute_drag_step((cursor_x, 540), anchor, current_scale, &monitors, BALL_SIZE_DIP);
+            let (rect, next_scale, _) = compute_drag_step(
+                (cursor_x, 540),
+                anchor,
+                current_scale,
+                &monitors,
+                BALL_SIZE_DIP,
+            );
             if (next_scale - current_scale).abs() > 1e-4 {
                 scale_transitions += 1;
                 current_scale = next_scale;

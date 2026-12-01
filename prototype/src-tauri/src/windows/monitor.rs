@@ -268,7 +268,14 @@ pub fn cursor_is_within_regions(
     distance <= leave_threshold.max(enter_threshold)
 }
 
-fn distance_to_rect(cursor_x: f64, cursor_y: f64, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
+fn distance_to_rect(
+    cursor_x: f64,
+    cursor_y: f64,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+) -> f64 {
     let distance_x = (left - cursor_x).max(0.0).max(cursor_x - right);
     let distance_y = (top - cursor_y).max(0.0).max(cursor_y - bottom);
     (distance_x.powi(2) + distance_y.powi(2)).sqrt()
@@ -374,16 +381,48 @@ mod tests {
         let regions = [panel, ball];
 
         // Inside visible panel or ball stays active.
-        assert!(cursor_is_within_regions(1180.0, 400.0, host, Some(&regions), 1.0, true));
-        assert!(cursor_is_within_regions(1392.0, 232.0, host, Some(&regions), 1.0, true));
+        assert!(cursor_is_within_regions(
+            1180.0,
+            400.0,
+            host,
+            Some(&regions),
+            1.0,
+            true
+        ));
+        assert!(cursor_is_within_regions(
+            1392.0,
+            232.0,
+            host,
+            Some(&regions),
+            1.0,
+            true
+        ));
 
         // Inside the hidden 64x356 blank area under the ball must return false so the panel collapses.
-        assert!(!cursor_is_within_regions(1392.0, 420.0, host, Some(&regions), 1.0, true));
-        assert!(!cursor_is_within_regions(1370.0, 280.0, host, Some(&regions), 1.0, true));
+        assert!(!cursor_is_within_regions(
+            1392.0,
+            420.0,
+            host,
+            Some(&regions),
+            1.0,
+            true
+        ));
+        assert!(!cursor_is_within_regions(
+            1370.0,
+            280.0,
+            host,
+            Some(&regions),
+            1.0,
+            true
+        ));
 
         // Collapsed state still uses the ball window rect with near threshold.
         let collapsed = (1360.0, 200.0, 1424.0, 264.0);
-        assert!(cursor_is_within_regions(1350.0, 232.0, collapsed, None, 1.0, false));
-        assert!(!cursor_is_within_regions(1300.0, 232.0, collapsed, None, 1.0, true));
+        assert!(cursor_is_within_regions(
+            1350.0, 232.0, collapsed, None, 1.0, false
+        ));
+        assert!(!cursor_is_within_regions(
+            1300.0, 232.0, collapsed, None, 1.0, true
+        ));
     }
 }
