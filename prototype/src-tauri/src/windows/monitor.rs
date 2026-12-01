@@ -2,7 +2,7 @@
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -14,12 +14,11 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use crate::storage::floating_ball::{self, FloatingPlacement};
 
 pub const BALL_SIZE_DIP: f64 = 64.0;
-#[cfg(not(test))]
 pub const ENTER_NEAR_DIP: f64 = 28.0;
-#[cfg(not(test))]
 pub const LEAVE_NEAR_DIP: f64 = 16.0;
+pub const EXPANDED_LEAVE_TOLERANCE_DIP: f64 = 4.0;
 #[cfg(not(test))]
-pub const PROXIMITY_POLL_INTERVAL_MS: u64 = 80;
+pub const PROXIMITY_POLL_INTERVAL_MS: u64 = 40;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkArea {
@@ -168,15 +167,26 @@ pub fn window_position_physical(placement: &FloatingPlacement, areas: &[WorkArea
 }
 
 #[cfg(not(test))]
-pub fn start_proximity_monitor<R: Runtime>(app: AppHandle<R>, stop: Arc<AtomicBool>) {
+pub fn start_proximity_monitor<R: Runtime>(
+    app: AppHandle<R>,
+    stop: Arc<AtomicBool>,
+    dragging: Arc<AtomicBool>,
+    hit_rects: Arc<Mutex<Option<Vec<super::floating_drag::PhysicalRect>>>>,
+) {
     thread::spawn(move || {
         let mut was_near = false;
         let mut last_emitted_at = Instant::now();
         while !stop.load(Ordering::Acquire) {
+            if dragging.load(Ordering::Acquire) {
+                was_near = false;
+                thread::sleep(Duration::from_millis(PROXIMITY_POLL_INTERVAL_MS));
+                continue;
+            }
             let Some(window) = app.get_webview_window("floating-ball") else {
                 break;
             };
-            if let Ok(is_near) = cursor_is_near(&app, &window, was_near) {
+            let active_rects = hit_rects.lock().ok().and_then(|guard| guard.clone());
+            if let Ok(is_near) = cursor_is_near(&app, &window, active_rects.as_deref(), was_near) {
                 if is_near != was_near || last_emitted_at.elapsed() >= Duration::from_millis(400) {
                     let _ = app.emit_to("floating-ball", "floating-near", is_near);
                     last_emitted_at = Instant::now();
@@ -192,6 +202,7 @@ pub fn start_proximity_monitor<R: Runtime>(app: AppHandle<R>, stop: Arc<AtomicBo
 fn cursor_is_near<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
+    hit_rects: Option<&[super::floating_drag::PhysicalRect]>,
     was_near: bool,
 ) -> Result<bool, ()> {
     let cursor = app.cursor_position().map_err(|_| ())?;
@@ -202,17 +213,65 @@ fn cursor_is_near<R: Runtime>(
     let top = position.y as f64;
     let right = left + size.width as f64;
     let bottom = top + size.height as f64;
-    let distance_x = (left - cursor.x).max(0.0).max(cursor.x - right);
-    let distance_y = (top - cursor.y).max(0.0).max(cursor.y - bottom);
-    let distance = (distance_x.powi(2) + distance_y.powi(2)).sqrt();
-    let enter_threshold = ENTER_NEAR_DIP * scale_factor;
-    if !was_near {
-        return Ok(distance <= enter_threshold);
+    let region_bounds = hit_rects.map(|rects| {
+        rects
+            .iter()
+            .map(|rect| {
+                (
+                    rect.x as f64,
+                    rect.y as f64,
+                    (rect.x + rect.width) as f64,
+                    (rect.y + rect.height) as f64,
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    Ok(cursor_is_within_regions(
+        cursor.x,
+        cursor.y,
+        (left, top, right, bottom),
+        region_bounds.as_deref(),
+        scale_factor,
+        was_near,
+    ))
+}
+
+pub fn cursor_is_within_regions(
+    cursor_x: f64,
+    cursor_y: f64,
+    window_rect: (f64, f64, f64, f64),
+    hit_rects: Option<&[(f64, f64, f64, f64)]>,
+    scale_factor: f64,
+    was_near: bool,
+) -> bool {
+    let factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    if let Some(rects) = hit_rects.filter(|rects| !rects.is_empty()) {
+        // Expanded window: only the visible panel and ball rectangles keep the
+        // panel open. Transparent empty space outside them immediately clears
+        // proximity so the panel can auto-collapse.
+        let tolerance = EXPANDED_LEAVE_TOLERANCE_DIP * factor;
+        return rects.iter().any(|&(left, top, right, bottom)| {
+            distance_to_rect(cursor_x, cursor_y, left, top, right, bottom) <= tolerance
+        });
     }
-    let leave_threshold = LEAVE_NEAR_DIP * scale_factor;
-    let within_leave_threshold = distance <= leave_threshold;
-    let within_hysteresis_band = distance > leave_threshold && distance <= enter_threshold;
-    Ok(within_leave_threshold || within_hysteresis_band)
+    let (left, top, right, bottom) = window_rect;
+    let distance = distance_to_rect(cursor_x, cursor_y, left, top, right, bottom);
+    let enter_threshold = ENTER_NEAR_DIP * factor;
+    if !was_near {
+        return distance <= enter_threshold;
+    }
+    let leave_threshold = LEAVE_NEAR_DIP * factor;
+    distance <= leave_threshold.max(enter_threshold)
+}
+
+fn distance_to_rect(cursor_x: f64, cursor_y: f64, left: f64, top: f64, right: f64, bottom: f64) -> f64 {
+    let distance_x = (left - cursor_x).max(0.0).max(cursor_x - right);
+    let distance_y = (top - cursor_y).max(0.0).max(cursor_y - bottom);
+    (distance_x.powi(2) + distance_y.powi(2)).sqrt()
 }
 
 fn select_area<'a>(monitor_key: &str, areas: &'a [WorkArea]) -> &'a WorkArea {
@@ -252,7 +311,8 @@ fn clamp(value: f64, minimum: f64, maximum: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_placement, safe_default, window_position_physical, WorkArea, BALL_SIZE_DIP,
+        cursor_is_within_regions, normalize_placement, safe_default, window_position_physical,
+        WorkArea, BALL_SIZE_DIP,
     };
     use crate::storage::floating_ball::FloatingPlacement;
 
@@ -304,5 +364,26 @@ mod tests {
             y_dip: None,
         };
         assert_eq!(window_position_physical(&placement, &areas()), (300, 0));
+    }
+
+    #[test]
+    fn expanded_hit_regions_ignore_transparent_blank_notch_under_ball() {
+        let host = (1000.0, 200.0, 1424.0, 620.0);
+        let panel = (1000.0, 200.0, 1360.0, 620.0);
+        let ball = (1360.0, 200.0, 1424.0, 264.0);
+        let regions = [panel, ball];
+
+        // Inside visible panel or ball stays active.
+        assert!(cursor_is_within_regions(1180.0, 400.0, host, Some(&regions), 1.0, true));
+        assert!(cursor_is_within_regions(1392.0, 232.0, host, Some(&regions), 1.0, true));
+
+        // Inside the hidden 64x356 blank area under the ball must return false so the panel collapses.
+        assert!(!cursor_is_within_regions(1392.0, 420.0, host, Some(&regions), 1.0, true));
+        assert!(!cursor_is_within_regions(1370.0, 280.0, host, Some(&regions), 1.0, true));
+
+        // Collapsed state still uses the ball window rect with near threshold.
+        let collapsed = (1360.0, 200.0, 1424.0, 264.0);
+        assert!(cursor_is_within_regions(1350.0, 232.0, collapsed, None, 1.0, false));
+        assert!(!cursor_is_within_regions(1300.0, 232.0, collapsed, None, 1.0, true));
     }
 }

@@ -8,6 +8,9 @@ mod lifecycle_policy_tests;
 #[cfg(test)]
 #[path = "windows/monitor.rs"]
 mod monitor_tests;
+#[cfg(test)]
+#[path = "windows/floating_drag.rs"]
+mod floating_drag_tests;
 #[cfg_attr(test, allow(dead_code))]
 mod preview;
 #[cfg(test)]
@@ -136,6 +139,8 @@ pub fn run() {
             commands::floating_ball::save_floating_placement,
             commands::floating_ball::floating_window_status,
             commands::floating_ball::retry_floating_ball,
+            commands::floating_ball::start_floating_drag,
+            commands::floating_ball::set_floating_window_bounds,
             commands::library::set_favorite,
             commands::library::remove_index_entry,
             commands::library::copy_indexed_file,

@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, PhysicalPosition, Runtime};
 
 pub(crate) mod floating_ball;
+pub(crate) mod floating_drag;
 pub(crate) mod lifecycle;
 pub(crate) mod lifecycle_policy;
 pub(crate) mod monitor;
@@ -20,6 +21,8 @@ pub const FLOATING_BALL_LABEL: &str = "floating-ball";
 #[derive(Debug)]
 pub struct FloatingBallState {
     stop: Mutex<Arc<AtomicBool>>,
+    dragging: Arc<AtomicBool>,
+    hit_rects: Arc<Mutex<Option<Vec<floating_drag::PhysicalRect>>>>,
     creation_error: Mutex<Option<String>>,
     desired_visible: AtomicBool,
     placement_path: Mutex<Option<PathBuf>>,
@@ -29,6 +32,8 @@ impl Default for FloatingBallState {
     fn default() -> Self {
         Self {
             stop: Mutex::new(Arc::new(AtomicBool::new(false))),
+            dragging: Arc::new(AtomicBool::new(false)),
+            hit_rects: Arc::new(Mutex::new(None)),
             creation_error: Mutex::new(None),
             desired_visible: AtomicBool::new(true),
             placement_path: Mutex::new(None),
@@ -96,7 +101,27 @@ impl FloatingBallState {
         }
     }
 
+    pub fn dragging_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.dragging)
+    }
+
+    pub fn hit_rects_handle(&self) -> Arc<Mutex<Option<Vec<floating_drag::PhysicalRect>>>> {
+        Arc::clone(&self.hit_rects)
+    }
+
+    pub fn set_hit_rects(&self, rects: Option<Vec<floating_drag::PhysicalRect>>) {
+        if let Ok(mut current) = self.hit_rects.lock() {
+            *current = rects.filter(|items| !items.is_empty());
+        }
+    }
+
+    pub fn clear_hit_rects(&self) {
+        self.set_hit_rects(None);
+    }
+
     pub fn stop(&self) {
+        self.dragging.store(false, Ordering::Release);
+        self.clear_hit_rects();
         if let Ok(current) = self.stop.lock() {
             current.store(true, Ordering::Release);
         }
@@ -131,7 +156,12 @@ pub fn create_floating_ball<R: Runtime>(
         window
             .show()
             .map_err(|_| "悬浮球窗口无法显示，请重试".to_string())?;
-        monitor::start_proximity_monitor(app.clone(), state.restart_monitor());
+        monitor::start_proximity_monitor(
+            app.clone(),
+            state.restart_monitor(),
+            state.dragging_flag(),
+            state.hit_rects_handle(),
+        );
         return Ok(());
     }
     state.stop();
@@ -173,7 +203,12 @@ pub fn create_floating_ball<R: Runtime>(
         let _ = window.destroy();
         return Err("悬浮球窗口无法显示，请重试".to_string());
     }
-    monitor::start_proximity_monitor(app.clone(), state.restart_monitor());
+    monitor::start_proximity_monitor(
+        app.clone(),
+        state.restart_monitor(),
+        state.dragging_flag(),
+        state.hit_rects_handle(),
+    );
     Ok(())
 }
 

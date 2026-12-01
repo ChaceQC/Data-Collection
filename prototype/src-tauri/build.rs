@@ -30,6 +30,8 @@ fn main() {
         "save_floating_placement",
         "retry_floating_ball",
         "floating_window_status",
+        "start_floating_drag",
+        "set_floating_window_bounds",
         "set_favorite",
         "get_floating_files",
         "remove_index_entry",

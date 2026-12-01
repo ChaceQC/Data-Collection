@@ -4,7 +4,7 @@ use super::monitor::BALL_SIZE_DIP;
 use super::FLOATING_BALL_LABEL;
 
 pub fn build_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, String> {
-    WebviewWindowBuilder::new(
+    let window = WebviewWindowBuilder::new(
         app,
         FLOATING_BALL_LABEL,
         WebviewUrl::App("index.html?window=floating-ball".into()),
@@ -20,5 +20,42 @@ pub fn build_window<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, 
     .focused(false)
     .visible(false)
     .build()
-    .map_err(|_| "悬浮球窗口无法创建，请重试".to_string())
+    .map_err(|_| "悬浮球窗口无法创建，请重试".to_string())?;
+    disable_windows_frame_chrome(&window);
+    Ok(window)
 }
+
+#[cfg(windows)]
+fn disable_windows_frame_chrome<R: Runtime>(window: &WebviewWindow<R>) {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let raw_hwnd = hwnd.0 as HWND;
+    unsafe {
+        let corner_preference = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            raw_hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_preference as *const _ as *const c_void,
+            size_of::<i32>() as u32,
+        );
+        let border_color = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            raw_hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_color as *const _ as *const c_void,
+            size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_windows_frame_chrome<R: Runtime>(_window: &WebviewWindow<R>) {}

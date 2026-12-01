@@ -13,6 +13,9 @@ const isFloatingBallWindow = new URLSearchParams(window.location.search).get("wi
 
 if (isFloatingBallWindow) {
   document.documentElement.dataset.window = "floating-ball";
+  window.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+  }, { capture: true });
 }
 
 createRoot(document.getElementById("root")).render(

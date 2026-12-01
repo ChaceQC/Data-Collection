@@ -126,3 +126,46 @@ test("pinned and interaction-locked panels ignore pointer leave until released o
   assert.equal(controller.getState(), "collapsed");
   controller.dispose();
 });
+
+test("direct pointer hover accelerates a slower pending near-open timer", async () => {
+  const scheduledDelays = [];
+  let timerId = 0;
+  const timers = new Map();
+  const controller = createFloatingBallHoverController({
+    openDelayMs: 50,
+    nearOpenDelayMs: 120,
+    closeDelayMs: 200,
+    scheduler: {
+      set: (callback, delay) => {
+        const id = ++timerId;
+        scheduledDelays.push(delay);
+        timers.set(id, callback);
+        return id;
+      },
+      clear: (id) => {
+        timers.delete(id);
+      },
+    },
+  });
+
+  controller.nearChanged(true);
+  assert.deepEqual(scheduledDelays, [120]);
+  assert.equal(timers.size, 1);
+
+  // Moving directly onto the ball upgrades the slower 120ms near timer to 50ms.
+  controller.pointerEnter();
+  assert.deepEqual(scheduledDelays, [120, 50]);
+  assert.equal(timers.size, 1);
+
+  // Subsequent near events must not downgrade or reset the faster 50ms timer.
+  controller.nearChanged(true);
+  assert.deepEqual(scheduledDelays, [120, 50]);
+  assert.equal(timers.size, 1);
+
+  const [pendingCallback] = timers.values();
+  timers.clear();
+  pendingCallback();
+  await wait(0);
+  assert.equal(controller.getState(), "open");
+  controller.dispose();
+});

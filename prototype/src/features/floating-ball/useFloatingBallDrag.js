@@ -3,12 +3,10 @@ import {
   getFloatingCurrentMonitor,
   getFloatingScaleFactor,
   getFloatingWindowPosition,
-  listenFloatingMoved,
   saveFloatingPlacement,
   startFloatingDrag,
 } from "./floatingBallApi.js";
 import {
-  FLOATING_BALL_CONSTANTS,
   getPanelDirection,
   getSnapPlacement,
   physicalToDipPosition,
@@ -18,6 +16,8 @@ import {
   resolveScaleFactor,
   resolveWorkArea,
 } from "./useFloatingBallWindowGeometry.js";
+
+const DRAG_START_THRESHOLD_PX = 5;
 
 export function useFloatingBallDrag({
   isTauriRuntime,
@@ -39,36 +39,30 @@ export function useFloatingBallDrag({
   const dragStartedRef = useRef(false);
   const dragEndedRef = useRef(false);
   const nativeDragStartedRef = useRef(false);
-  const placementTimerRef = useRef(null);
+  const clickResetTimerRef = useRef(null);
   const disposedRef = useRef(false);
   showFeedbackRef.current = showFeedback;
 
   useEffect(() => {
     disposedRef.current = false;
-    if (!isTauriRuntime) return undefined;
-    let disposed = false;
-    let unlisten;
-    listenFloatingMoved((event) => {
-      if (disposed || disposedRef.current || !nativeDragStartedRef.current) return;
-      dragMovedRef.current = true;
-      schedulePlacementSave(event.payload);
-    })
-      .then((stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => undefined);
     return () => {
-      disposed = true;
-      unlisten?.();
       disposedRef.current = true;
-      clearTimeout(placementTimerRef.current);
+      clearTimeout(clickResetTimerRef.current);
       endControllerDrag({ reopen: false });
     };
-  }, [endControllerDrag, isTauriRuntime]);
+  }, [endControllerDrag]);
+
+  function clearDragMovedSoon() {
+    clearTimeout(clickResetTimerRef.current);
+    clickResetTimerRef.current = window.setTimeout(() => {
+      dragMovedRef.current = false;
+      clickResetTimerRef.current = null;
+    }, 80);
+  }
 
   function handleBallPointerDown(event) {
-    if (disposedRef.current || !isTauriRuntime || event.button !== 0) return;
+    if (disposedRef.current || !isTauriRuntime || event.button !== 0 || movingRef.current) return;
+    clearTimeout(clickResetTimerRef.current);
     pointerStartRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
     dragMovedRef.current = false;
     dragStartedRef.current = false;
@@ -80,7 +74,11 @@ export function useFloatingBallDrag({
   function handleBallPointerMove(event) {
     const start = pointerStartRef.current;
     if (disposedRef.current || !isTauriRuntime || !start || start.id !== event.pointerId || dragStartedRef.current) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_START_THRESHOLD_PX) return;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    pointerStartRef.current = null;
     dragStartedRef.current = true;
     dragMovedRef.current = true;
     movingRef.current = true;
@@ -89,24 +87,27 @@ export function useFloatingBallDrag({
     void startControllerDrag()
       .then(async (prepared) => {
         if (disposedRef.current || !prepared || dragEndedRef.current || !movingRef.current) {
-          if (!prepared || dragEndedRef.current) {
+          if (!disposedRef.current && (!prepared || dragEndedRef.current)) {
+            dragStartedRef.current = false;
             movingRef.current = false;
             setMoving(false);
+            clearDragMovedSoon();
           }
           return;
         }
-        // Mark the native drag before handing control to Windows. The native
-        // message can produce Moved events before the IPC promise settles.
         nativeDragStartedRef.current = true;
-        await startFloatingDrag();
-        if (dragEndedRef.current || !movingRef.current) return;
+        const dragResult = await startFloatingDrag();
+        if (disposedRef.current) return;
+        await finishMove(dragResult);
       })
       .catch(() => {
         if (disposedRef.current) return;
         endControllerDrag({ reopen: false });
         nativeDragStartedRef.current = false;
+        dragStartedRef.current = false;
         movingRef.current = false;
         setMoving(false);
+        clearDragMovedSoon();
         showFeedbackRef.current("悬浮球无法移动，请重试", "error");
       });
   }
@@ -117,17 +118,17 @@ export function useFloatingBallDrag({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     pointerStartRef.current = null;
-    const wasDrag = dragStartedRef.current;
-    dragStartedRef.current = false;
-    if (!wasDrag) return;
+    if (!dragStartedRef.current) return;
+    // Once native drag is active, Rust tracks the real hardware mouse button
+    // until release (ReleaseCapture triggers pointercancel inside WebView2).
+    if (nativeDragStartedRef.current) return;
     dragEndedRef.current = true;
-    endControllerDrag();
-    if (nativeDragStartedRef.current) {
-      schedulePlacementSave();
-    } else {
-      movingRef.current = false;
-      setMoving(false);
-    }
+    dragStartedRef.current = false;
+    endControllerDrag({ reopen: false });
+    movingRef.current = false;
+    setMoving(false);
+    setStatus(nearRef.current ? "near" : "idle");
+    clearDragMovedSoon();
   }
 
   function handleBallPointerCancel(event) {
@@ -139,50 +140,40 @@ export function useFloatingBallDrag({
     void toggle();
   }
 
-  function schedulePlacementSave(position) {
-    if (disposedRef.current || !isTauriRuntime || !nativeDragStartedRef.current) return;
-    clearTimeout(placementTimerRef.current);
-    placementTimerRef.current = window.setTimeout(() => void finishMove(position), FLOATING_BALL_CONSTANTS.placementSaveDebounceMs);
-  }
-
-  async function finishMove(lastPosition) {
+  async function finishMove(dragResult) {
     if (disposedRef.current) return;
     let saveFailed = false;
     try {
-      const [currentPosition, monitor, scaleFactor] = await Promise.all([
-        lastPosition ? Promise.resolve(lastPosition) : getFloatingWindowPosition(),
-        getFloatingCurrentMonitor(),
-        getFloatingScaleFactor(),
-      ]);
-      const factor = resolveScaleFactor(monitor, scaleFactor);
-      const workArea = resolveWorkArea(monitor, factor);
-      const currentPositionDip = physicalToDipPosition(currentPosition, factor);
-      const nextPlacement = getSnapPlacement(
-        currentPositionDip,
-        workArea,
-        monitor?.name || "primary",
-      );
-      const savedPlacement = await saveFloatingPlacement(nextPlacement);
-      if (disposedRef.current) return;
-      placementRef.current = savedPlacement;
-      setPlacement(savedPlacement);
-      updateDirection(getPanelDirection(savedPlacement, workArea, currentPositionDip, FLOATING_PANEL_SIZE));
-      setFeedback("");
+      if (dragResult?.moved !== false) {
+        const snapshot = await resolvePostDragSnapshot(dragResult);
+        const factor = resolveScaleFactor(snapshot.monitor, snapshot.scaleFactor);
+        const workArea = resolveWorkArea(snapshot.monitor, factor);
+        const currentPositionDip = physicalToDipPosition(snapshot.position, factor);
+        const nextPlacement = getSnapPlacement(
+          currentPositionDip,
+          workArea,
+          snapshot.monitor?.name || "primary",
+        );
+        const savedPlacement = await saveFloatingPlacement(nextPlacement);
+        if (disposedRef.current) return;
+        placementRef.current = savedPlacement;
+        setPlacement(savedPlacement);
+        updateDirection(getPanelDirection(savedPlacement, workArea, currentPositionDip, FLOATING_PANEL_SIZE));
+        setFeedback("");
+      }
     } catch {
       if (disposedRef.current) return;
       saveFailed = true;
       showFeedbackRef.current("位置无法保存，下次启动可能回到安全默认位置", "error");
     } finally {
       if (disposedRef.current) return;
-      // Windows may finish the non-client drag without sending pointerup back
-      // to the WebView. The debounced final position is therefore also the
-      // authoritative drag-end signal.
-      endControllerDrag();
+      endControllerDrag({ reopen: false });
       nativeDragStartedRef.current = false;
-      dragMovedRef.current = false;
+      dragStartedRef.current = false;
       movingRef.current = false;
       setMoving(false);
       setStatus(saveFailed ? "error" : nearRef.current ? "near" : "idle");
+      clearDragMovedSoon();
     }
   }
 
@@ -194,4 +185,27 @@ export function useFloatingBallDrag({
     handleBallPointerUp,
     moving,
   };
+}
+
+async function resolvePostDragSnapshot(dragResult) {
+  if (dragResult && Number.isFinite(dragResult.x) && Number.isFinite(dragResult.y) && dragResult.workArea) {
+    return {
+      position: { x: dragResult.x, y: dragResult.y },
+      scaleFactor: dragResult.scaleFactor,
+      monitor: {
+        name: dragResult.monitorKey || "primary",
+        scaleFactor: dragResult.scaleFactor,
+        workArea: {
+          position: { x: dragResult.workArea.x, y: dragResult.workArea.y },
+          size: { width: dragResult.workArea.width, height: dragResult.workArea.height },
+        },
+      },
+    };
+  }
+  const [position, monitor, scaleFactor] = await Promise.all([
+    getFloatingWindowPosition(),
+    getFloatingCurrentMonitor(),
+    getFloatingScaleFactor(),
+  ]);
+  return { position, monitor, scaleFactor };
 }

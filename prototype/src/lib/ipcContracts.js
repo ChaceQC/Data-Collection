@@ -11,7 +11,8 @@ export const IPC_COMMANDS = Object.freeze([
   "batch_remove_index_entries", "batch_update_tags", "batch_set_group", "cancel_batch_operation", "undo_last",
   "load_operation_history", "save_operation_record", "clear_operation_history",
   "load_settings", "update_settings",
-  "floating_window_status", "retry_floating_ball", "tray_status", "get_floating_recent", "get_floating_files",
+  "floating_window_status", "retry_floating_ball", "start_floating_drag", "set_floating_window_bounds",
+  "tray_status", "get_floating_recent", "get_floating_files",
   "record_floating_paths", "open_main_from_floating", "load_floating_placement",
   "save_floating_placement", "set_floating_window_visible", "show_main_window", "exit_app",
   "can_preview", "load_preview", "dispose_preview", "cancel_preview_task", "record_preview_outcome",
@@ -737,6 +738,31 @@ function opaqueIdArray(value, command, field) {
   } catch {
     throw contractError(command, `${field} 字段无效`);
   }
+}
+
+export function parseFloatingDragResult(value, command = "start_floating_drag") {
+  const source = record(value, command);
+  const moved = boolean(source.moved, command, "moved");
+  const x = integer(source.x, command, "x");
+  const y = integer(source.y, command, "y");
+  const scaleFactor = Number(source.scaleFactor);
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) {
+    throw contractError(command, "scaleFactor 字段无效");
+  }
+  const monitorKey = string(source.monitorKey, command, "monitorKey");
+  const workAreaSource = record(source.workArea, command);
+  const workArea = {
+    x: integer(workAreaSource.x, command, "workArea.x"),
+    y: integer(workAreaSource.y, command, "workArea.y"),
+    width: nonNegativeInteger(workAreaSource.width, command, "workArea.width"),
+    height: nonNegativeInteger(workAreaSource.height, command, "workArea.height"),
+  };
+  return { moved, x, y, scaleFactor, monitorKey, workArea };
+}
+
+function integer(value, command, field) {
+  if (!Number.isSafeInteger(value)) throw contractError(command, `${field} 字段无效`);
+  return value;
 }
 
 function nonNegativeInteger(value, command, field) {

@@ -3,8 +3,7 @@ import {
   getFloatingCurrentMonitor,
   getFloatingScaleFactor,
   getFloatingWindowPosition,
-  moveFloatingWindow,
-  resizeFloatingWindow,
+  setFloatingWindowBounds,
 } from "./floatingBallApi.js";
 import {
   FLOATING_BALL_CONSTANTS,
@@ -79,12 +78,33 @@ export function useFloatingBallWindowGeometry({ isTauriRuntime, placementRef, ho
       setLayout(geometry);
       const physicalSize = dipToPhysicalSize(geometry.hostRect, factor);
       const physicalPosition = dipToPhysicalPosition(geometry.hostRect, factor);
-      // Put the collapsed window inside the target work area before growing it.
-      // Resizing first can make a near-edge window span another monitor and
-      // trigger a DPI change before the final position is applied.
-      await moveFloatingWindow(physicalPosition.x, physicalPosition.y);
-      if (disposedRef.current || !hoverController.isOperationCurrent(operationId)) return { stale: true };
-      await resizeFloatingWindow(physicalSize.width, physicalSize.height);
+      const physicalPanelPos = dipToPhysicalPosition(geometry.panelRect, factor);
+      const physicalPanelSize = dipToPhysicalSize(geometry.panelRect, factor);
+      const physicalBallPos = dipToPhysicalPosition(geometry.ballRect, factor);
+      const physicalBallSize = dipToPhysicalSize(geometry.ballRect, factor);
+      // Apply position and size in one atomic Win32 SetWindowPos call and tell
+      // the backend proximity monitor the exact visible panel + ball rects so
+      // hovering the empty transparent notch lets the panel auto-collapse.
+      await setFloatingWindowBounds(
+        physicalPosition.x,
+        physicalPosition.y,
+        physicalSize.width,
+        physicalSize.height,
+        [
+          {
+            x: physicalPanelPos.x,
+            y: physicalPanelPos.y,
+            width: physicalPanelSize.width,
+            height: physicalPanelSize.height,
+          },
+          {
+            x: physicalBallPos.x,
+            y: physicalBallPos.y,
+            width: physicalBallSize.width,
+            height: physicalBallSize.height,
+          },
+        ],
+      );
       if (disposedRef.current || !hoverController.isOperationCurrent(operationId)) return { stale: true };
       setLayoutReady(true);
       return true;
@@ -114,9 +134,13 @@ export function useFloatingBallWindowGeometry({ isTauriRuntime, placementRef, ho
         width: FLOATING_BALL_CONSTANTS.ballSizeDip,
         height: FLOATING_BALL_CONSTANTS.ballSizeDip,
       }, factor);
-      await moveFloatingWindow(physicalPosition.x, physicalPosition.y);
-      if (disposedRef.current || !hoverController.isOperationCurrent(operationId)) return { stale: true };
-      await resizeFloatingWindow(physicalSize.width, physicalSize.height);
+      await setFloatingWindowBounds(
+        physicalPosition.x,
+        physicalPosition.y,
+        physicalSize.width,
+        physicalSize.height,
+        null,
+      );
       if (disposedRef.current || !hoverController.isOperationCurrent(operationId)) return { stale: true };
       resetExpandedLayout();
       return true;

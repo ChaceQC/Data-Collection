@@ -59,6 +59,8 @@
   --radius-md: 8px;
   --radius-lg: 12px;
   --control-height: 34px;
+  --window-bar-height: 34px;
+  --window-controls-width: 138px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -170,10 +172,24 @@ html[data-window="floating-ball"] #root {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: visible;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  scrollbar-width: none;
   background: transparent;
+  display: block;
+}
+
+html[data-window="floating-ball"]::-webkit-scrollbar,
+html[data-window="floating-ball"] body::-webkit-scrollbar,
+html[data-window="floating-ball"] #root::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-window="floating-ball"] #root:has(.is-browser-demo) {
   display: grid;
   place-items: center;
+  overflow: visible;
 }
 
 * {
@@ -251,8 +267,10 @@ summary:focus-visible,
 .window-drag-strip {
   position: fixed;
   z-index: 3;
-  inset: 0 0 auto;
-  height: 36px;
+  top: 0;
+  left: 0;
+  right: var(--window-controls-width);
+  height: var(--window-bar-height);
   cursor: move;
 }
 
@@ -269,7 +287,7 @@ summary:focus-visible,
 .window-controls button {
   display: grid;
   width: 46px;
-  height: 34px;
+  height: var(--window-bar-height);
   place-items: center;
   padding: 0;
   color: var(--ink-secondary);
@@ -297,6 +315,7 @@ summary:focus-visible,
   justify-content: space-between;
   height: 100vh;
   min-height: 0;
+  padding-top: var(--window-bar-height);
   border-right: 1px solid var(--line);
   background: var(--bg-sidebar);
   user-select: none;
@@ -309,7 +328,7 @@ summary:focus-visible,
   flex: 1 1 auto;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 16px 12px 12px;
+  padding: 3px 12px 12px;
 }
 
 .brand {
@@ -520,18 +539,18 @@ summary:focus-visible,
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding: 0 24px 16px;
+  padding: var(--window-bar-height) 24px 16px;
   background: var(--bg-canvas);
 }
 
 .app-topbar {
   display: flex;
   flex: 0 0 auto;
-  min-height: 54px;
+  min-height: 46px;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 10px 134px 8px 0;
+  padding: 6px 0 8px;
   user-select: none;
 }
 
@@ -668,7 +687,7 @@ summary:focus-visible,
 .drop-overlay {
   position: absolute;
   z-index: 15;
-  inset: 12px;
+  inset: calc(var(--window-bar-height) + 8px) 16px 16px;
   display: grid;
   place-items: center;
   border: 2px dashed var(--green);
@@ -832,7 +851,7 @@ summary:focus-visible,
    ================================ */
 .operation-center {
   position: relative;
-  z-index: 4;
+  z-index: 13;
   flex: 0 0 auto;
 }
 
@@ -878,7 +897,7 @@ summary:focus-visible,
   right: 0;
   display: flex;
   width: min(460px, calc(100vw - 36px));
-  max-height: min(520px, calc(100vh - 104px));
+  max-height: min(520px, calc(100vh - 120px));
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line-strong);
@@ -3976,13 +3995,19 @@ summary:focus-visible,
   display: block;
   width: 100%;
   height: 100%;
-  overflow: visible;
+  overflow: hidden;
   pointer-events: none;
   isolation: isolate;
   user-select: none;
 }
 
+.floating-ball-window:not(.is-panel-open) .floating-ball-slot {
+  width: 100%;
+  height: 100%;
+}
+
 .floating-ball-window.is-browser-demo {
+  overflow: visible;
   width: 64px;
   height: 64px;
   margin: auto;
@@ -4017,9 +4042,10 @@ summary:focus-visible,
 .floating-ball-window.is-browser-demo .floating-ball-panel {
   width: var(--floating-ball-demo-panel-width);
   height: var(--floating-ball-demo-panel-height);
+  box-shadow: 0 14px 36px rgba(14, 28, 34, 0.2);
 }
 
-/* 64x64 透明槽位：提供 9px 阴影安全缓冲与球-面板零缝隙透明桥接 */
+/* 64x64 透明槽位：提供 10px 阴影安全缓冲与球-面板零缝隙透明桥接 */
 .floating-ball-slot {
   position: absolute;
   left: var(--floating-ball-ball-x, 0px);
@@ -4033,25 +4059,25 @@ summary:focus-visible,
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
 }
 
-/* 闲置贴边静默态：降低存在感、轻微贴边收拢 */
+/* 闲置贴边静默态：降低存在感、轻微贴边收拢且确保阴影绝不碰窗边被裁切 */
 .floating-ball-slot.is-idle-docked {
-  opacity: 0.72;
+  opacity: 0.74;
 }
 
 .floating-ball-slot.is-idle-docked.edge-right {
-  transform: translateX(6px) scale(0.92);
+  transform: translateX(2px) scale(0.92);
 }
 
 .floating-ball-slot.is-idle-docked.edge-left {
-  transform: translateX(-6px) scale(0.92);
+  transform: translateX(-2px) scale(0.92);
 }
 
 .floating-ball-slot.is-idle-docked.edge-top {
-  transform: translateY(-5px) scale(0.92);
+  transform: translateY(-2px) scale(0.92);
 }
 
 .floating-ball-slot.is-idle-docked.edge-bottom {
-  transform: translateY(5px) scale(0.92);
+  transform: translateY(2px) scale(0.92);
 }
 
 .floating-ball-slot.is-idle-docked:hover {
@@ -4059,25 +4085,25 @@ summary:focus-visible,
   transform: none;
 }
 
-/* 46x46 精致球体本体 */
+/* 44x44 精致球体本体：四周留足 10px 安全余量，阴影严格在窗口内自然衰减至 0，无方形裁切 */
 .floating-ball-trigger {
   position: relative;
   display: grid;
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   place-items: center;
   padding: 0;
   color: #ffffff;
-  border: 1.5px solid rgba(255, 255, 255, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.8);
   border-radius: 50%;
   background: linear-gradient(145deg, #1b9b5c 0%, #0d7443 100%);
   box-shadow:
-    0 5px 14px rgba(10, 56, 34, 0.32),
-    inset 0 1px 1px rgba(255, 255, 255, 0.35);
+    0 2px 4px rgba(10, 56, 34, 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.36);
   cursor: grab;
   pointer-events: auto;
   transform-origin: center;
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease, background 160ms ease, border-color 160ms ease;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease, background 140ms ease, border-color 140ms ease;
 }
 
 .floating-ball-core-icon {
@@ -4092,9 +4118,9 @@ summary:focus-visible,
   transform: scale(1.04);
   background: linear-gradient(145deg, #148b51 0%, #0a6339 100%);
   box-shadow:
-    0 7px 18px rgba(10, 56, 34, 0.38),
-    0 0 0 3px rgba(19, 138, 79, 0.18),
-    inset 0 1px 1px rgba(255, 255, 255, 0.4);
+    0 2px 4px rgba(10, 56, 34, 0.34),
+    0 0 0 2px rgba(19, 138, 79, 0.2),
+    inset 0 1px 1px rgba(255, 255, 255, 0.42);
 }
 
 .floating-ball-trigger:active,
@@ -4104,32 +4130,32 @@ summary:focus-visible,
 }
 
 .floating-ball-trigger.status-drag-over {
-  transform: scale(1.08);
+  transform: scale(1.05);
   border-color: rgba(255, 255, 255, 0.95);
   background: linear-gradient(145deg, #2780c4 0%, #195e94 100%);
   box-shadow:
-    0 6px 18px rgba(25, 94, 148, 0.38),
-    0 0 0 5px rgba(39, 128, 196, 0.24);
+    0 2px 4px rgba(25, 94, 148, 0.34),
+    0 0 0 2.5px rgba(39, 128, 196, 0.28);
 }
 
 .floating-ball-trigger.status-recording {
   background: linear-gradient(145deg, #2d7d9c 0%, #1e5c75 100%);
-  box-shadow: 0 6px 16px rgba(30, 92, 117, 0.34), 0 0 0 4px rgba(45, 125, 156, 0.2);
+  box-shadow: 0 2px 4px rgba(30, 92, 117, 0.32), 0 0 0 2px rgba(45, 125, 156, 0.24);
 }
 
 .floating-ball-trigger.status-recorded {
   background: linear-gradient(145deg, #1aa360 0%, #0e7c46 100%);
-  box-shadow: 0 6px 16px rgba(14, 124, 70, 0.36), 0 0 0 4px rgba(26, 163, 96, 0.24);
+  box-shadow: 0 2px 4px rgba(14, 124, 70, 0.34), 0 0 0 2px rgba(26, 163, 96, 0.24);
 }
 
 .floating-ball-trigger.status-partial-error {
   background: linear-gradient(145deg, #d18c1e 0%, #a56a12 100%);
-  box-shadow: 0 6px 16px rgba(165, 106, 18, 0.34), 0 0 0 4px rgba(209, 140, 30, 0.22);
+  box-shadow: 0 2px 4px rgba(165, 106, 18, 0.32), 0 0 0 2px rgba(209, 140, 30, 0.24);
 }
 
 .floating-ball-trigger.status-error {
   background: linear-gradient(145deg, #cf584d 0%, #a83c32 100%);
-  box-shadow: 0 6px 16px rgba(168, 60, 50, 0.34), 0 0 0 4px rgba(207, 88, 77, 0.22);
+  box-shadow: 0 2px 4px rgba(168, 60, 50, 0.32), 0 0 0 2px rgba(207, 88, 77, 0.24);
 }
 
 .floating-ball-trigger.status-moving {
@@ -4137,8 +4163,8 @@ summary:focus-visible,
 }
 
 .floating-ball-trigger:focus-visible {
-  outline: 3px solid #f2b441;
-  outline-offset: 3px;
+  outline: 2px solid #f2b441;
+  outline-offset: 2px;
 }
 
 /* 修复状态角标相对球体按钮定位 */
@@ -4153,7 +4179,7 @@ summary:focus-visible,
   color: #ffffff;
   border: 2px solid var(--surface);
   border-radius: 50%;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   pointer-events: none;
   z-index: 3;
 }
@@ -4166,7 +4192,7 @@ summary:focus-visible,
   background: #c6483e;
 }
 
-/* 展开的文件库面板 */
+/* 展开的文件库面板：原生透明窗口下不向外投射外溢阴影，避免在悬浮球旁形成方形灰影 */
 .floating-ball-panel {
   position: absolute;
   left: var(--floating-ball-panel-x, 64px);
@@ -4174,6 +4200,8 @@ summary:focus-visible,
   display: flex;
   width: var(--floating-ball-panel-width, 360px);
   height: var(--floating-ball-panel-height, 420px);
+  max-width: 100%;
+  max-height: 100%;
   min-width: 0;
   min-height: 0;
   flex: 0 0 auto;
@@ -4183,15 +4211,15 @@ summary:focus-visible,
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   background: var(--surface-elevated);
-  box-shadow: 0 14px 36px rgba(14, 28, 34, 0.24);
+  box-shadow: none;
   pointer-events: auto;
   z-index: 1;
-  animation: pop-in 130ms ease-out;
+  animation: pop-in 80ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .floating-ball-panel.is-drop-target {
   border-color: var(--blue);
-  box-shadow: 0 14px 36px rgba(30, 106, 168, 0.26);
+  box-shadow: inset 0 0 0 1px var(--blue);
 }
 
 /* 44px 单行极简顶栏 */
@@ -4474,10 +4502,26 @@ summary:focus-visible,
   min-height: 0;
   margin: 0;
   padding: 6px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
   list-style: none;
+}
+
+.floating-ball-list::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.floating-ball-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.floating-ball-list::-webkit-scrollbar-thumb {
+  border-radius: 99px;
+  background: var(--line-strong);
 }
 
 .floating-ball-list > li {
@@ -4926,6 +4970,7 @@ summary:focus-visible,
     overflow: hidden;
   }
 
+  .window-drag-strip,
   .window-controls {
     display: none;
   }
@@ -4933,6 +4978,7 @@ summary:focus-visible,
   .sidebar {
     position: relative;
     height: auto;
+    padding-top: 0;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
@@ -4993,6 +5039,10 @@ summary:focus-visible,
     padding-right: 0;
     flex-wrap: wrap;
     min-height: 46px;
+  }
+
+  .drop-overlay {
+    inset: 8px;
   }
 
   .library-toolbar {

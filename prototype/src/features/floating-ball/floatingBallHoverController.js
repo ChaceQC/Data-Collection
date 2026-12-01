@@ -20,6 +20,7 @@ export function createFloatingBallHoverController(options = {}) {
     clear: (timer) => clearTimeout(timer),
   };
   const openDelayMs = Number.isFinite(options.openDelayMs) ? options.openDelayMs : 120;
+  const nearOpenDelayMs = Number.isFinite(options.nearOpenDelayMs) ? options.nearOpenDelayMs : openDelayMs;
   const closeDelayMs = Number.isFinite(options.closeDelayMs) ? options.closeDelayMs : 250;
   const onOpen = typeof options.onOpen === "function" ? options.onOpen : async () => true;
   const onClose = typeof options.onClose === "function" ? options.onClose : async () => true;
@@ -36,6 +37,7 @@ export function createFloatingBallHoverController(options = {}) {
   let destroyed = false;
   let operationId = 0;
   let openTimer = null;
+  let openTimerDelay = null;
   let closeTimer = null;
   let operationPromise = null;
 
@@ -57,6 +59,7 @@ export function createFloatingBallHoverController(options = {}) {
   function clearOpenTimer() {
     if (openTimer !== null) schedule.clear(openTimer);
     openTimer = null;
+    openTimerDelay = null;
   }
 
   function clearCloseTimer() {
@@ -80,16 +83,22 @@ export function createFloatingBallHoverController(options = {}) {
   function scheduleOpen(reason = "hover") {
     if (destroyed || moving || suppressOpen || isFloatingPanelVisible(state) || state === "dragging") return;
     clearCloseTimer();
-    if (openTimer !== null) return;
+    const delay = reason === "near" ? nearOpenDelayMs : openDelayMs;
+    if (openTimer !== null) {
+      if (openTimerDelay === null || delay >= openTimerDelay) return;
+      clearOpenTimer();
+    }
+    openTimerDelay = delay;
     emitState("hover-pending");
     openTimer = schedule.set(() => {
       openTimer = null;
+      openTimerDelay = null;
       if (!hasPresence() || moving || suppressOpen || destroyed) {
         emitState("collapsed");
         return;
       }
       void beginOpen(reason);
-    }, openDelayMs);
+    }, delay);
   }
 
   async function beginOpen(reason) {

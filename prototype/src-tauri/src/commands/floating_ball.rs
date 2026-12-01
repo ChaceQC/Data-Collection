@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::{command_error, legacy_command_error, CommandError};
@@ -296,4 +296,79 @@ pub async fn retry_floating_ball(
     retry_floating_ball_impl(state, app)
         .await
         .map_err(legacy_command_error)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FloatingHitRectInput {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[tauri::command]
+pub async fn start_floating_drag(
+    state: State<'_, FloatingBallState>,
+    app: AppHandle,
+) -> Result<windows::floating_drag::FloatingDragResult, CommandError> {
+    let window = app
+        .get_webview_window(windows::FLOATING_BALL_LABEL)
+        .ok_or_else(|| legacy_command_error("悬浮球窗口不可用，请重试".to_string()))?;
+    state.clear_hit_rects();
+    let dragging_flag = state.dragging_flag();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        windows::floating_drag::run_native_drag(&app_handle, &window, dragging_flag)
+    })
+    .await
+    .map_err(|_| legacy_command_error("悬浮球移动任务未完成，请重试".to_string()))?
+    .map_err(legacy_command_error)
+}
+
+#[tauri::command]
+pub async fn set_floating_window_bounds(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    hit_rects: Option<Vec<FloatingHitRectInput>>,
+    state: State<'_, FloatingBallState>,
+    app: AppHandle,
+) -> Result<(), CommandError> {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err(legacy_command_error("悬浮球窗口尺寸无效".to_string()));
+    }
+    let validated_hit_rects = match hit_rects {
+        Some(rects) => {
+            if rects.len() > 8 {
+                return Err(legacy_command_error("悬浮球可视区域数量无效".to_string()));
+            }
+            let mut parsed = Vec::with_capacity(rects.len());
+            for rect in rects {
+                if rect.width == 0 || rect.height == 0 || rect.width > 8192 || rect.height > 8192 {
+                    return Err(legacy_command_error("悬浮球可视区域尺寸无效".to_string()));
+                }
+                parsed.push(windows::floating_drag::PhysicalRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width as i32,
+                    height: rect.height as i32,
+                });
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+    let window = app
+        .get_webview_window(windows::FLOATING_BALL_LABEL)
+        .ok_or_else(|| legacy_command_error("悬浮球窗口不可用，请重试".to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        windows::floating_drag::set_window_bounds_atomic(&window, x, y, width, height)
+    })
+    .await
+    .map_err(|_| legacy_command_error("悬浮球窗口更新未完成，请重试".to_string()))?
+    .map_err(legacy_command_error)?;
+    state.set_hit_rects(validated_hit_rects);
+    Ok(())
 }

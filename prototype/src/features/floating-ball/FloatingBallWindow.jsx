@@ -8,6 +8,7 @@ import {
 } from "@phosphor-icons/react";
 import {
   canUseFloatingBallRuntime,
+  loadFloatingPlacement,
   revealFloatingFile,
   listenFloatingEvent,
   openMainFromFloating,
@@ -29,8 +30,10 @@ import {
 
 const IS_TAURI_RUNTIME = canUseFloatingBallRuntime();
 const IDLE_DOCK_DELAY_MS = 2400;
-const HOVER_OPEN_DELAY_MS = 260;
-const HOVER_CLOSE_DELAY_MS = 320;
+const HOVER_OPEN_DELAY_MS = 50;
+const NEAR_OPEN_DELAY_MS = 90;
+const HOVER_CLOSE_DELAY_MS = 220;
+const FLOATING_INTERACTIVE_SELECTOR = ".floating-ball-panel, .floating-ball-slot, .floating-ball-entry-menu";
 
 export function FloatingBallWindow() {
   const [placement, setPlacement] = useState(DEFAULT_FLOATING_PLACEMENT);
@@ -42,6 +45,7 @@ export function FloatingBallWindow() {
   const [idleDocked, setIdleDocked] = useState(false);
   const placementRef = useRef(placement);
   const panelOpenRef = useRef(false);
+  const pinnedRef = useRef(false);
   const nearRef = useRef(false);
   const feedbackTimerRef = useRef(null);
   const idleTimerRef = useRef(null);
@@ -56,6 +60,7 @@ export function FloatingBallWindow() {
   if (!controllerRef.current) {
     controllerRef.current = createFloatingBallHoverController({
       openDelayMs: HOVER_OPEN_DELAY_MS,
+      nearOpenDelayMs: NEAR_OPEN_DELAY_MS,
       closeDelayMs: HOVER_CLOSE_DELAY_MS,
       onStateChange: (nextState) => {
         const visible = isFloatingPanelVisible(nextState);
@@ -74,10 +79,26 @@ export function FloatingBallWindow() {
   const hoverController = controllerRef.current;
   const panelOpen = isFloatingPanelVisible(hoverState);
   panelOpenRef.current = panelOpen;
+  pinnedRef.current = pinned;
 
   useEffect(() => {
     placementRef.current = placement;
   }, [placement]);
+
+  useEffect(() => {
+    if (!IS_TAURI_RUNTIME) return undefined;
+    let active = true;
+    loadFloatingPlacement()
+      .then((loaded) => {
+        if (!active || !loaded) return;
+        placementRef.current = loaded;
+        setPlacement(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const geometry = useFloatingBallWindowGeometry({
     isTauriRuntime: IS_TAURI_RUNTIME,
@@ -146,6 +167,31 @@ export function FloatingBallWindow() {
     return () => {
       disposed = true;
       unlisten.forEach((stop) => stop());
+    };
+  }, [hoverController]);
+
+  useEffect(() => {
+    function handleContextMenu(event) {
+      event.preventDefault();
+    }
+    function handleKeyDown(event) {
+      const key = String(event.key || "").toLowerCase();
+      if (key === "f5" || ((event.ctrlKey || event.metaKey) && (key === "r" || key === "p" || key === "s"))) {
+        event.preventDefault();
+      }
+    }
+    function handleDocumentPointerDown(event) {
+      if (!panelOpenRef.current || pinnedRef.current) return;
+      if (isInsideFloatingInteractiveTarget(event.target)) return;
+      void hoverController.explicitClose();
+    }
+    window.addEventListener("contextmenu", handleContextMenu, true);
+    window.addEventListener("keydown", handleKeyDown, true);
+    document.addEventListener("pointerdown", handleDocumentPointerDown, true);
+    return () => {
+      window.removeEventListener("contextmenu", handleContextMenu, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      document.removeEventListener("pointerdown", handleDocumentPointerDown, true);
     };
   }, [hoverController]);
 
@@ -263,7 +309,8 @@ export function FloatingBallWindow() {
     hoverController.pointerEnter();
   }
 
-  function handlePointerLeave() {
+  function handlePointerLeave(event) {
+    if (isInsideFloatingInteractiveTarget(event?.relatedTarget)) return;
     hoverController.pointerLeave();
   }
 
@@ -316,7 +363,11 @@ export function FloatingBallWindow() {
   ) : null;
 
   const ball = (
-    <div className={"floating-ball-slot" + (idleDocked ? " is-idle-docked" : "") + " " + edgeClass}>
+    <div
+      className={"floating-ball-slot" + (idleDocked ? " is-idle-docked" : "") + " " + edgeClass}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+    >
       <button
         type="button"
         className={"floating-ball-trigger" + (drag.moving ? " is-moving" : "") + (panelOpen ? " is-open" : "") + " status-" + status}
@@ -355,8 +406,7 @@ export function FloatingBallWindow() {
       data-status={status}
       data-library-count-state={count.state}
       style={geometry.getLayoutStyle()}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
+      onContextMenu={(event) => event.preventDefault()}
       onDragOver={IS_TAURI_RUNTIME ? undefined : handleBrowserDragOver}
       onDragLeave={IS_TAURI_RUNTIME ? undefined : handleBrowserDragLeave}
       onDrop={records.handleBrowserDrop}
@@ -390,6 +440,12 @@ export function FloatingBallWindow() {
       setStatus(panelOpenRef.current ? "near" : "idle");
     }
   }
+}
+
+function isInsideFloatingInteractiveTarget(node) {
+  if (!node) return false;
+  const element = typeof node.closest === "function" ? node : node.parentElement;
+  return Boolean(element?.closest?.(FLOATING_INTERACTIVE_SELECTOR));
 }
 
 function safeParse(parser, value, command) {

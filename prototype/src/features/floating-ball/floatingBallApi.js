@@ -3,6 +3,7 @@ import {
   isDesktopRuntime,
   normalizeFloatingOpenAction,
   parseExternalOpenResult,
+  parseFloatingDragResult,
   parseFloatingFilesResult,
   parseFloatingRecentResult,
   parseFloatingRecordResult,
@@ -62,7 +63,25 @@ export function listenFloatingMoved(handler) {
 }
 
 export function startFloatingDrag() {
-  return getCurrentWindow().startDragging();
+  return invokeCommand("start_floating_drag", undefined, parseFloatingDragResult);
+}
+
+export function setFloatingWindowBounds(x, y, width, height, hitRects = null) {
+  const normalizedHitRects = Array.isArray(hitRects) && hitRects.length
+    ? hitRects.map((rect) => ({
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
+    }))
+    : null;
+  return invokeCommand("set_floating_window_bounds", {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.max(1, Math.round(width)),
+    height: Math.max(1, Math.round(height)),
+    hitRects: normalizedHitRects,
+  });
 }
 
 export function getFloatingWindowPosition() {

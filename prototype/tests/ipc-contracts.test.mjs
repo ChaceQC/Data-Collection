@@ -5,6 +5,7 @@ import {
   parseCommandError,
   getOperationError,
   parseExternalOpenResult,
+  parseFloatingDragResult,
   parseFloatingOpenEvent,
   getPreviewTarget,
   makeDirectoryTarget,
@@ -181,6 +182,26 @@ test("validates floating open intents and external action results", () => {
   assert.throws(() => parseFloatingOpenEvent({ fileId: "file-1", action: "open-default" }), IpcContractError);
   assert.deepEqual(parseExternalOpenResult({ name: "资料.txt" }), { name: "资料.txt" });
   assert.throws(() => parseExternalOpenResult({ name: 7 }), IpcContractError);
+
+  const dragResult = parseFloatingDragResult({
+    moved: true,
+    x: -1280,
+    y: -60,
+    scaleFactor: 1.25,
+    monitorKey: "\\\\.\\DISPLAY2",
+    workArea: { x: -1920, y: -120, width: 1920, height: 1040 },
+  });
+  assert.equal(dragResult.x, -1280);
+  assert.equal(dragResult.scaleFactor, 1.25);
+  assert.equal(dragResult.workArea.x, -1920);
+  assert.throws(() => parseFloatingDragResult({
+    moved: true,
+    x: 0,
+    y: 0,
+    scaleFactor: 0,
+    monitorKey: "DISPLAY1",
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  }), IpcContractError);
 });
 
 test("validates floating file projections without accepting paths or duplicate IDs", () => {

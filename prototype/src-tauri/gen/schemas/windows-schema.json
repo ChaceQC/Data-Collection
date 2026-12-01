@@ -489,6 +489,12 @@
           "markdownDescription": "Enables the set_favorite command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_floating_window_bounds command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-floating-window-bounds",
+          "markdownDescription": "Enables the set_floating_window_bounds command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_floating_window_visible command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-floating-window-visible",
@@ -499,6 +505,12 @@
           "type": "string",
           "const": "allow-show-main-window",
           "markdownDescription": "Enables the show_main_window command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the start_floating_drag command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-start-floating-drag",
+          "markdownDescription": "Enables the start_floating_drag command without any pre-configured scope."
         },
         {
           "description": "Enables the tray_status command without any pre-configured scope.",
@@ -831,6 +843,12 @@
           "markdownDescription": "Denies the set_favorite command without any pre-configured scope."
         },
         {
+          "description": "Denies the set_floating_window_bounds command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-floating-window-bounds",
+          "markdownDescription": "Denies the set_floating_window_bounds command without any pre-configured scope."
+        },
+        {
           "description": "Denies the set_floating_window_visible command without any pre-configured scope.",
           "type": "string",
           "const": "deny-set-floating-window-visible",
@@ -841,6 +859,12 @@
           "type": "string",
           "const": "deny-show-main-window",
           "markdownDescription": "Denies the show_main_window command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the start_floating_drag command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-start-floating-drag",
+          "markdownDescription": "Denies the start_floating_drag command without any pre-configured scope."
         },
         {
           "description": "Denies the tray_status command without any pre-configured scope.",
