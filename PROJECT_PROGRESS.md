@@ -7,15 +7,18 @@
 #### 已完成
 
 - B09：在 `prototype/src-tauri/src/windows/monitor.rs` 统一展开与收起时的球体锚点和 28 DIP 悬停范围。面板保留独立矩形及 4 DIP 容差，超出两者有效范围的透明区域仍可触发收起。
+- B10：`prototype/src-tauri/src/windows/floating_drag.rs` 在 Windows 检测到松手时采样鼠标，用最终窗口的物理矩形判定 `start_floating_drag` 回执中的 `cursorOnBall`。光标在球的交互区域内才返回 `true`；无有效采样时返回 `false`。松手采样不改变窗口移动和位置回退。
 
 #### 进行中与下一步
 
-- B10：从 Windows 原生鼠标松手采样和悬浮球最终窗口边界生成回执，完成后单独进行拖动验证。
+- Windows 11 真机待验收：在此前反复开合的位置停留，再移出有效区域；分别在球内、球外松手，核对原生命令回执。
+- 本次未修改前端。F18 接入后，界面才会根据 `cursorOnBall` 恢复拖后悬停。
 
 #### 验证与风险
 
 - `cargo test --locked --lib monitor_tests::tests::` 通过 4 项，包含 150% 缩放下展开前后同一点持续命中、越过边界和透明缺口时退出的回归。
-- Windows 桌面实际悬停仍待验收。
+- `cargo test --locked --lib floating_drag_tests::tests::` 通过 5 项，包含负屏幕坐标下的松手命中与球外边界。
+- `cargo check --locked --lib`、两个 Rust 文件的 `rustfmt --check` 和本次改动的差异检查通过。上述检查不覆盖 Windows 实际鼠标时序。
 
 ## 2026-12-01
 

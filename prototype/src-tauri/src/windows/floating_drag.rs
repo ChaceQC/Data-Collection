@@ -45,6 +45,12 @@ pub struct PhysicalRect {
     pub height: i32,
 }
 
+impl PhysicalRect {
+    fn contains(self, (x, y): (i32, i32)) -> bool {
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
+}
+
 #[cfg(not(test))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +66,7 @@ pub struct FloatingWorkAreaPayload {
 #[serde(rename_all = "camelCase")]
 pub struct FloatingDragResult {
     pub moved: bool,
+    pub cursor_on_ball: bool,
     pub x: i32,
     pub y: i32,
     pub scale_factor: f64,
@@ -446,9 +453,13 @@ pub fn run_native_drag<R: Runtime>(
     let mut last_rect = initial_rect;
     let mut moved = false;
 
-    while is_primary_mouse_button_down() {
+    let mut release_cursor = loop {
         if app.get_webview_window(super::FLOATING_BALL_LABEL).is_none() {
-            break;
+            break None;
+        }
+        if !is_primary_mouse_button_down() {
+            // 松手位置只用于命中判断，不参与窗口移动。
+            break get_cursor_position_windows();
         }
         if let Some(cursor) = get_cursor_position_windows() {
             if cursor != last_cursor {
@@ -485,31 +496,41 @@ pub fn run_native_drag<R: Runtime>(
                             .is_err()
                         {
                             dispatch_scheduled.store(false, Ordering::Release);
-                            break;
+                            break None;
                         }
                     }
                 }
             }
         }
         thread::sleep(Duration::from_millis(DRAG_POLL_INTERVAL_MS));
-    }
+    };
 
     // Clear any coalesced pending frame and apply the final drag rectangle
     // synchronously on the UI thread before reading back the resting position.
     if let Ok(mut slot) = latest_target.lock() {
         *slot = None;
     }
-    if moved {
-        let _ = set_window_bounds_atomic(
+    if moved
+        && set_window_bounds_atomic(
             window,
             last_rect.x,
             last_rect.y,
             last_rect.width.max(1) as u32,
             last_rect.height.max(1) as u32,
-        );
+        )
+        .is_err()
+    {
+        release_cursor = None;
     }
 
-    build_drag_result(window, &monitors, last_rect, current_scale, moved)
+    build_drag_result(
+        window,
+        &monitors,
+        last_rect,
+        current_scale,
+        moved,
+        release_cursor,
+    )
 }
 
 #[cfg(all(not(test), not(windows)))]
@@ -541,6 +562,7 @@ pub fn run_native_drag<R: Runtime>(
         },
         scale,
         true,
+        None,
     )
 }
 
@@ -551,6 +573,7 @@ fn build_drag_result<R: Runtime>(
     fallback_rect: PhysicalRect,
     fallback_scale: f64,
     moved: bool,
+    release_cursor: Option<(i32, i32)>,
 ) -> Result<FloatingDragResult, String> {
     let position = window.outer_position().ok();
     let size = window.outer_size().ok();
@@ -566,6 +589,9 @@ fn build_drag_result<R: Runtime>(
             .unwrap_or(fallback_rect.height)
             .max(1),
     };
+    let cursor_on_ball = position.is_some()
+        && size.is_some()
+        && release_cursor.is_some_and(|cursor| final_rect.contains(cursor));
     let current_monitor = window.current_monitor().ok().flatten();
     if let Some(monitor) = current_monitor {
         let work = monitor.work_area();
@@ -577,6 +603,7 @@ fn build_drag_result<R: Runtime>(
             .unwrap_or_else(|| "primary".to_string());
         return Ok(FloatingDragResult {
             moved,
+            cursor_on_ball,
             x: final_rect.x,
             y: final_rect.y,
             scale_factor,
@@ -592,6 +619,7 @@ fn build_drag_result<R: Runtime>(
     if let Some(monitor) = select_monitor_for_rect(final_rect, monitors) {
         return Ok(FloatingDragResult {
             moved,
+            cursor_on_ball,
             x: final_rect.x,
             y: final_rect.y,
             scale_factor: valid_scale(monitor.scale_factor),
@@ -606,6 +634,7 @@ fn build_drag_result<R: Runtime>(
     }
     Ok(FloatingDragResult {
         moved,
+        cursor_on_ball,
         x: final_rect.x,
         y: final_rect.y,
         scale_factor: valid_scale(window.scale_factor().unwrap_or(fallback_scale)),
@@ -625,6 +654,21 @@ mod tests {
         compute_anchor_ratio, compute_drag_step, select_monitor_for_rect, DragMonitor,
         PhysicalRect, BALL_SIZE_DIP,
     };
+
+    #[test]
+    fn release_cursor_hit_respects_ball_slot_edges_on_negative_screen_coordinates() {
+        let rect = PhysicalRect {
+            x: -128,
+            y: -120,
+            width: 96,
+            height: 96,
+        };
+        assert!(rect.contains((-128, -120)));
+        assert!(rect.contains((-33, -25)));
+        assert!(!rect.contains((-32, -25)));
+        assert!(!rect.contains((-33, -24)));
+        assert!(!rect.contains((-129, -72)));
+    }
 
     fn mixed_dpi_monitors() -> Vec<DragMonitor> {
         vec![
