@@ -74,6 +74,7 @@ pub fn run() {
                 app.handle(),
                 snapshot.revision,
                 snapshot.entries,
+                storage::content_index::ContentSyncTrigger::IndexRevision,
             );
             app.state::<storage::settings::SettingsState>()
                 .initialize(data_dir.join("settings.json"))

@@ -74,11 +74,19 @@ pub struct FloatingDragResult {
     pub work_area: FloatingWorkAreaPayload,
 }
 
-/// 两个位置都使用全局屏幕物理像素；已松手时 latest 是保存的松手点。
+#[cfg(any(test, windows))]
+const MAX_FLOATING_DRAG_COORD_PX: i32 = 32_768;
+#[cfg(any(test, windows))]
+const GRAB_OFFSET_TOLERANCE_PX: i32 = 8;
+
+/// 抓取点相对悬浮球左上角（物理像素），位移为相对抓取点的屏幕物理像素偏移。
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FloatingDragHandoff {
-    pub start: tauri::PhysicalPosition<i32>,
-    pub latest: tauri::PhysicalPosition<i32>,
+    pub grab_offset_x: i32,
+    pub grab_offset_y: i32,
+    pub delta_x: i32,
+    pub delta_y: i32,
     #[serde(default)]
     pub released: bool,
 }
@@ -102,29 +110,77 @@ struct DragStart {
 }
 
 #[cfg(any(test, windows))]
+fn clamp_latest_to_monitors(
+    point: (i32, i32),
+    monitors: &[DragMonitor],
+) -> Result<(i32, i32), String> {
+    if monitors.is_empty() {
+        return Ok(point);
+    }
+    if monitors.iter().any(|monitor| {
+        (monitor.x..monitor.x + monitor.width).contains(&point.0)
+            && (monitor.y..monitor.y + monitor.height).contains(&point.1)
+    }) {
+        return Ok(point);
+    }
+    if let Some(monitor) = monitors.iter().find(|monitor| {
+        (monitor.x - GRAB_OFFSET_TOLERANCE_PX..monitor.x + monitor.width + GRAB_OFFSET_TOLERANCE_PX)
+            .contains(&point.0)
+            && (monitor.y - GRAB_OFFSET_TOLERANCE_PX
+                ..monitor.y + monitor.height + GRAB_OFFSET_TOLERANCE_PX)
+                .contains(&point.1)
+    }) {
+        let clamped_x = point
+            .0
+            .clamp(monitor.x, monitor.x + (monitor.width - 1).max(0));
+        let clamped_y = point
+            .1
+            .clamp(monitor.y, monitor.y + (monitor.height - 1).max(0));
+        return Ok((clamped_x, clamped_y));
+    }
+    Err("悬浮球拖动坐标无效".to_string())
+}
+
+#[cfg(any(test, windows))]
 fn prepare_drag_start(
     snapshot: DragSnapshot,
     handoff: Option<FloatingDragHandoff>,
     monitors: &[DragMonitor],
 ) -> Result<DragStart, String> {
     let (start, cursor, release_cursor) = if let Some(handoff) = handoff {
-        let start = handoff.start.into();
-        let latest: (i32, i32) = handoff.latest.into();
-        if !snapshot.rect.contains(start)
-            || !monitors.iter().any(|monitor| {
-                (monitor.x..monitor.x + monitor.width).contains(&latest.0)
-                    && (monitor.y..monitor.y + monitor.height).contains(&latest.1)
-            })
+        if handoff.grab_offset_x < -GRAB_OFFSET_TOLERANCE_PX
+            || handoff.grab_offset_x > snapshot.rect.width + GRAB_OFFSET_TOLERANCE_PX
+            || handoff.grab_offset_y < -GRAB_OFFSET_TOLERANCE_PX
+            || handoff.grab_offset_y > snapshot.rect.height + GRAB_OFFSET_TOLERANCE_PX
+            || handoff.delta_x.abs() > MAX_FLOATING_DRAG_COORD_PX
+            || handoff.delta_y.abs() > MAX_FLOATING_DRAG_COORD_PX
         {
             return Err("悬浮球拖动坐标无效".to_string());
         }
-        if handoff.released {
-            (start, latest, Some(latest))
-        } else if snapshot.primary_down {
+        let grab_x = handoff
+            .grab_offset_x
+            .clamp(0, (snapshot.rect.width - 1).max(0));
+        let grab_y = handoff
+            .grab_offset_y
+            .clamp(0, (snapshot.rect.height - 1).max(0));
+        let start = (
+            snapshot.rect.x.saturating_add(grab_x),
+            snapshot.rect.y.saturating_add(grab_y),
+        );
+        let raw_latest = (
+            start.0.saturating_add(handoff.delta_x),
+            start.1.saturating_add(handoff.delta_y),
+        );
+        if !handoff.released && snapshot.primary_down {
             (start, snapshot.cursor, None)
         } else {
-            // 已经松手时只提交捕获到的位移，原生采样仅用于命中判断。
-            (start, latest, Some(snapshot.cursor))
+            let latest = clamp_latest_to_monitors(raw_latest, monitors)?;
+            if handoff.released {
+                (start, latest, Some(latest))
+            } else {
+                // 已经松手时只提交捕获到的位移，原生采样仅用于命中判断。
+                (start, latest, Some(snapshot.cursor))
+            }
         }
     } else {
         (
@@ -820,8 +876,10 @@ mod tests {
             scale: 1.5,
         };
         let handoff: FloatingDragHandoff = serde_json::from_value(serde_json::json!({
-            "start": { "x": 124, "y": 272 },
-            "latest": { "x": 135, "y": 280 }
+            "grabOffsetX": 24,
+            "grabOffsetY": 72,
+            "deltaX": 11,
+            "deltaY": 8
         }))
         .unwrap();
 
@@ -830,10 +888,14 @@ mod tests {
         assert_eq!(drag.cursor, (135, 280));
         assert_eq!(drag.release_cursor, Some(snapshot.cursor));
 
-        let released = FloatingDragHandoff {
-            released: true,
-            ..handoff
-        };
+        let released: FloatingDragHandoff = serde_json::from_value(serde_json::json!({
+            "grabOffsetX": 24,
+            "grabOffsetY": 72,
+            "deltaX": 11,
+            "deltaY": 8,
+            "released": true
+        }))
+        .unwrap();
         let drag = prepare_drag_start(snapshot, Some(released), &monitors).unwrap();
         assert_eq!((drag.rect.x, drag.rect.y), (111, 208));
         assert_eq!(drag.release_cursor, Some((135, 280)));
@@ -857,8 +919,10 @@ mod tests {
             scale: 1.5,
         };
         let handoff = FloatingDragHandoff {
-            start: (1866, 520).into(),
-            latest: (1900, 530).into(),
+            grab_offset_x: 24,
+            grab_offset_y: 48,
+            delta_x: 34,
+            delta_y: 10,
             released: false,
         };
 
@@ -876,6 +940,73 @@ mod tests {
                 height: 64,
             }
         );
+    }
+
+    #[test]
+    fn handoff_accepts_border_rounding_and_rejects_out_of_bounds_coordinates() {
+        let monitors = mixed_dpi_monitors();
+        let snapshot = DragSnapshot {
+            cursor: (1915, 500),
+            primary_down: false,
+            rect: PhysicalRect {
+                x: 1824,
+                y: 450,
+                width: 96,
+                height: 96,
+            },
+            scale: 1.5,
+        };
+
+        // 边缘点击（grab_offset 略微超出 [0, width) 1px）与显示器外边缘取整偏差均应被安全钳制。
+        let edge_handoff = FloatingDragHandoff {
+            grab_offset_x: 96,
+            grab_offset_y: -1,
+            delta_x: 3,
+            delta_y: 4,
+            released: true,
+        };
+        let drag = prepare_drag_start(snapshot, Some(edge_handoff), &monitors).unwrap();
+        assert_eq!(drag.cursor, (1922, 454));
+
+        let left_edge_snapshot = DragSnapshot {
+            cursor: (2, 100),
+            primary_down: false,
+            rect: PhysicalRect {
+                x: 0,
+                y: 100,
+                width: 96,
+                height: 96,
+            },
+            scale: 1.5,
+        };
+        let left_edge_handoff = FloatingDragHandoff {
+            grab_offset_x: 0,
+            grab_offset_y: 48,
+            delta_x: -2,
+            delta_y: 0,
+            released: true,
+        };
+        let drag =
+            prepare_drag_start(left_edge_snapshot, Some(left_edge_handoff), &monitors).unwrap();
+        assert_eq!(drag.cursor, (0, 148));
+
+        let bad_grab = FloatingDragHandoff {
+            grab_offset_x: 200,
+            grab_offset_y: 48,
+            delta_x: 10,
+            delta_y: 0,
+            released: false,
+        };
+        assert!(prepare_drag_start(snapshot, Some(bad_grab), &monitors).is_err());
+
+        let bad_released_delta = FloatingDragHandoff {
+            grab_offset_x: 48,
+            grab_offset_y: 48,
+            delta_x: 10_000,
+            delta_y: 0,
+            released: true,
+        };
+        assert!(prepare_drag_start(snapshot, Some(bad_released_delta), &monitors).is_err());
     }
 
     #[test]

@@ -210,6 +210,11 @@ export function createFloatingBallHoverController(options = {}) {
       }
       return;
     }
+    if (!pointerInside && state === "hover-pending") {
+      clearOpenTimer();
+      emitState("collapsed");
+      return;
+    }
     if (!pointerInside && isFloatingPanelVisible(state)) scheduleClose("near-leave");
   }
 
@@ -292,13 +297,19 @@ export function createFloatingBallHoverController(options = {}) {
     return true;
   }
 
-  function endDrag({ reopen = true } = {}) {
+  function endDrag({ reopen = true, cursorOnBall } = {}) {
     if (destroyed || !moving) return;
     moving = false;
     invalidate();
-    suppressOpen = !reopen;
+    const hasReleaseSample = typeof cursorOnBall === "boolean";
+    const shouldReopen = hasReleaseSample ? Boolean(reopen) && cursorOnBall : Boolean(reopen);
+    if (hasReleaseSample) {
+      pointerInside = false;
+      near = cursorOnBall;
+    }
+    suppressOpen = !shouldReopen;
     emitState("collapsed");
-    if (reopen && hasPresence()) scheduleOpen("drag-end");
+    if (shouldReopen && hasPresence()) scheduleOpen("drag-end");
   }
 
   function dispose() {

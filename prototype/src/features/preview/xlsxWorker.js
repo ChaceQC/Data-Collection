@@ -1,47 +1,5 @@
 import * as XLSX from "xlsx";
-
-const MAX_SHEETS = 100;
-const MAX_ROWS = 500;
-const MAX_COLUMNS = 50;
-const MAX_TOTAL_CELLS = 25_000;
-
-function formatCell(cell) {
-  if (!cell) return "";
-  if (cell.f && cell.v === undefined) return `=${cell.f}`;
-  if (cell.w !== undefined && cell.w !== null) return String(cell.w);
-  if (cell.v instanceof Date) return cell.v.toLocaleString("zh-CN");
-  if (cell.v === undefined || cell.v === null) return "";
-  if (cell.t === "e") return "错误值";
-  return String(cell.v);
-}
-
-function buildSheetView(sheet) {
-  if (!sheet["!ref"]) return { rows: [], columns: 0, startColumn: 0, truncated: false };
-  const range = XLSX.utils.decode_range(sheet["!ref"]);
-  const startRow = Math.max(0, range.s.r);
-  const startColumn = Math.max(0, range.s.c);
-  const sourceRows = Math.max(0, range.e.r - startRow + 1);
-  const sourceColumns = Math.max(0, range.e.c - startColumn + 1);
-  const cellLimitedRows = Math.max(1, Math.floor(MAX_TOTAL_CELLS / Math.max(1, Math.min(sourceColumns, MAX_COLUMNS))));
-  const endRow = Math.min(range.e.r, startRow + MAX_ROWS - 1);
-  const limitedEndRow = Math.min(endRow, startRow + cellLimitedRows - 1);
-  const endColumn = Math.min(range.e.c, startColumn + MAX_COLUMNS - 1);
-  const rows = [];
-  for (let rowIndex = startRow; rowIndex <= limitedEndRow; rowIndex += 1) {
-    const row = [];
-    for (let columnIndex = startColumn; columnIndex <= endColumn; columnIndex += 1) {
-      const address = XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex });
-      row.push(formatCell(sheet[address]));
-    }
-    rows.push(row);
-  }
-  return {
-    rows,
-    startColumn,
-    columns: Math.max(0, endColumn - startColumn + 1),
-    truncated: sourceRows > MAX_ROWS || sourceColumns > MAX_COLUMNS || sourceRows * sourceColumns > MAX_TOTAL_CELLS,
-  };
-}
+import { buildSheetView, MAX_ROWS, MAX_SHEETS } from "./xlsxPreviewModel.js";
 
 function readOptions(extra = {}) {
   return {

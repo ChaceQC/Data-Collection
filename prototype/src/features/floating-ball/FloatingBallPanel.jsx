@@ -266,6 +266,7 @@ export function FloatingBallPanel({
             className="floating-ball-header-icon-button"
             aria-label="打开主窗口"
             title="打开主窗口"
+            disabled={Boolean(actionBusyId)}
             onClick={onOpenLibrary}
           >
             <AppWindow size={15} weight="regular" aria-hidden="true" />
@@ -401,6 +402,7 @@ export function FloatingBallPanel({
           emptyState={emptyState}
           hasActiveFilter={hasActiveFilter}
           hasActiveSearch={hasActiveSearch}
+          actionBusy={Boolean(actionBusyId)}
           onOpenLibrary={onOpenLibrary}
           onClearSearch={onClearSearch}
           onClearFilters={onClearFilters}
@@ -643,7 +645,7 @@ function getFloatingEntryMenuPosition(triggerRect, menuElement, preferredWidth =
   return { top, left, width, maxHeight };
 }
 
-function FloatingBallEmptyState({ emptyState, hasActiveFilter, hasActiveSearch, onOpenLibrary, onClearSearch, onClearFilters }) {
+function FloatingBallEmptyState({ emptyState, hasActiveFilter, hasActiveSearch, actionBusy = false, onOpenLibrary, onClearSearch, onClearFilters }) {
   const filtered = emptyState !== "library";
   return (
     <div className="floating-ball-empty">
@@ -661,7 +663,7 @@ function FloatingBallEmptyState({ emptyState, hasActiveFilter, hasActiveSearch, 
           <span>重置筛选</span>
         </button>
       ) : (
-        <button type="button" className="floating-ball-empty-action" onClick={onOpenLibrary}>
+        <button type="button" className="floating-ball-empty-action" disabled={actionBusy} onClick={onOpenLibrary}>
           <FolderOpen size={14} weight="bold" aria-hidden="true" />
           <span>打开主窗口资料库</span>
         </button>

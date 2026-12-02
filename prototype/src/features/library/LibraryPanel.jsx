@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise,
   CaretDown,
@@ -30,16 +30,20 @@ import {
 } from "./LibraryPanelParts.jsx";
 import {
   DEFAULT_SORT,
+  DIRECTORY_SORT_OPTIONS,
   PAGE_SIZE,
   SORT_OPTIONS,
   filterEntries,
   formatFileSize,
   getDisplayType,
+  getEffectiveLibraryFilters,
+  getEffectiveLibrarySort,
   getEntryPage,
   getDuplicateNameIds,
   getParentSummary,
   getRecentEntries,
   getRecentOpenedEntries,
+  getRefreshScrollRestoreAction,
   getLibraryContextKey,
   getSelectedIdsInEntries,
   getSelectionRangeIds,
@@ -109,6 +113,7 @@ export function LibraryPanel({
   onOpenBreadcrumb,
   onRetryDirectory,
   onReposition,
+  repositioningId = "",
   onFavorite,
   onRemove,
   onCopy,
@@ -124,16 +129,33 @@ export function LibraryPanel({
 }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [uncontrolledFilters, setUncontrolledFilters] = useState({ type: "", tags: [], groupIds: [] });
+  const [directoryTypeFilter, setDirectoryTypeFilter] = useState(null);
   const [contextMenuTarget, setContextMenuTarget] = useState(null);
   const filters = controlledFilters ?? uncontrolledFilters;
   const setFilters = onFiltersChange ?? setUncontrolledFilters;
+  const isInDirectory = Boolean(directoryView);
+  const isRecentOpenedView = !directoryView && activeNav === "recent-opened";
+  const effectiveFilters = useMemo(
+    () => getEffectiveLibraryFilters(filters, isInDirectory, directoryTypeFilter),
+    [directoryTypeFilter, filters, isInDirectory],
+  );
+  const effectiveSort = useMemo(
+    () => getEffectiveLibrarySort(sort, isInDirectory),
+    [isInDirectory, sort],
+  );
+  const sortOptions = isInDirectory ? DIRECTORY_SORT_OPTIONS : SORT_OPTIONS;
   const headerCheckboxRef = useRef(null);
   const tableScrollRef = useRef(null);
+  const lastScrollPositionRef = useRef(null);
   const selectionAnchorRef = useRef("");
   const handledSelectionKeyRef = useRef(new Set());
   const previousContextKeyRef = useRef("");
+  const previousScrollContextKeyRef = useRef("");
   const previousRefreshingRef = useRef(false);
-  const refreshScrollTopRef = useRef(0);
+  const previousIndexReadyRef = useRef(indexReady);
+  const previousIndexRevisionRef = useRef(indexRevision);
+  const pendingRefreshScrollRef = useRef(null);
+  const contextMenuNonceRef = useRef(0);
   const selectedRowRef = useRef(null);
   const handledFocusRequestRef = useRef(0);
   const metadataSearch = useMetadataSearchController({
@@ -143,11 +165,20 @@ export function LibraryPanel({
     searchQuery,
     searchMode,
     useRegex,
-    filters,
+    filters: effectiveFilters,
     directoryView,
   });
   const sourceEntries = directoryView?.entries || files;
-  const contextKey = useMemo(() => getLibraryContextKey({ activeNav, searchQuery, searchMode, useRegex, filters, directoryView }), [activeNav, directoryView, filters, searchMode, searchQuery, useRegex]);
+  const contextKey = useMemo(
+    () => getLibraryContextKey({ activeNav, searchQuery, searchMode, useRegex, filters: effectiveFilters, directoryView }),
+    [activeNav, directoryView, effectiveFilters, searchMode, searchQuery, useRegex],
+  );
+  const scrollContextKey = useMemo(
+    () => JSON.stringify([contextKey, effectiveSort.key, effectiveSort.direction, pageSize]),
+    [contextKey, effectiveSort.direction, effectiveSort.key, pageSize],
+  );
+  const scrollContextKeyRef = useRef(scrollContextKey);
+  scrollContextKeyRef.current = scrollContextKey;
   const contentMatchIds = useMemo(() => new Set(contentSearchResults.map((result) => result.fileId).filter(Boolean)), [contentSearchResults]);
   const contentResultById = useMemo(() => new Map(contentSearchResults.map((result) => [result.fileId, result])), [contentSearchResults]);
   const searchValidation = validateSearchQuery(searchQuery, useRegex, { validateRegex: !isTauriRuntime });
@@ -164,14 +195,18 @@ export function LibraryPanel({
   const metadataSearchError = searchMode === SEARCH_MODES.metadata
     ? metadataSearch.error || (!searchValidation.valid ? searchValidation.message : "")
     : "";
+  const isDesktopMetadataSearch = isTauriRuntime
+    && searchMode === SEARCH_MODES.metadata
+    && Boolean(searchValidation.query);
+  const isContentSearchActive = searchMode === SEARCH_MODES.content && Boolean(searchQuery);
   const visibleFiles = useMemo(() => {
     const filtered = filterEntries(sourceEntries, {
       activeNav,
       query: searchQuery,
       directory: Boolean(directoryView),
-      types: filters.type ? [filters.type] : [],
-      tags: filters.tags,
-      groupIds: filters.groupIds,
+      types: effectiveFilters.type ? [effectiveFilters.type] : [],
+      tags: effectiveFilters.tags,
+      groupIds: effectiveFilters.groupIds,
       groups,
       directoryView,
       searchMode,
@@ -179,10 +214,9 @@ export function LibraryPanel({
       contentMatchIds,
       metadataMatchIds,
     });
-    const directorySort = sort.key === "addedAt" ? { key: "name", direction: "asc" } : sort;
     if (!directoryView && activeNav === "recent-opened") return filtered;
-    return sortEntries(filtered, directoryView ? directorySort : sort);
-  }, [activeNav, contentMatchIds, directoryView, filters, groups, metadataMatchIds, searchMode, searchQuery, sort, sourceEntries, useRegex]);
+    return sortEntries(filtered, effectiveSort);
+  }, [activeNav, contentMatchIds, directoryView, effectiveFilters, effectiveSort, groups, metadataMatchIds, searchMode, searchQuery, sourceEntries, useRegex]);
   const page = useMemo(() => paginateEntries(visibleFiles, currentPage, pageSize), [currentPage, pageSize, visibleFiles]);
   const visiblePageIds = useMemo(() => new Set(page.entries.map((entry) => entry.id)), [page.entries]);
   const metadataResultById = useMemo(
@@ -204,7 +238,11 @@ export function LibraryPanel({
       : activeNav === "recent-opened"
         ? getRecentOpenedEntries(files).length
         : files.length;
-  const activeFilterChips = getActiveFilterChips(filters, groups);
+  const activeFilterChips = getActiveFilterChips(effectiveFilters, groups);
+
+  useEffect(() => {
+    if (!isInDirectory) setDirectoryTypeFilter(null);
+  }, [isInDirectory]);
 
   useEffect(() => {
     onContextChange?.(contextKey);
@@ -250,28 +288,129 @@ export function LibraryPanel({
     }
     if (previousContextKeyRef.current === contextKey) return;
     previousContextKeyRef.current = contextKey;
-    tableScrollRef.current?.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    restoreElementScrollTop(tableScrollRef.current, 0);
   }, [contextKey]);
 
-  useEffect(() => {
+  const setTableScrollRef = useCallback((node) => {
+    if (!node && tableScrollRef.current) {
+      const previousNode = tableScrollRef.current;
+      if (previousNode.isConnected !== false) {
+        lastScrollPositionRef.current = {
+          scrollContextKey: previousScrollContextKeyRef.current || scrollContextKeyRef.current,
+          scrollTop: previousNode.scrollTop || 0,
+        };
+      }
+    }
+    tableScrollRef.current = node;
+  }, []);
+
+  const handleTableScroll = useCallback((event) => {
+    lastScrollPositionRef.current = {
+      scrollContextKey: scrollContextKeyRef.current,
+      scrollTop: event.currentTarget?.scrollTop || 0,
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const contextChanged = Boolean(
+      previousScrollContextKeyRef.current && previousScrollContextKeyRef.current !== scrollContextKey,
+    );
+    if (contextChanged) {
+      pendingRefreshScrollRef.current = null;
+      lastScrollPositionRef.current = null;
+    } else if (
+      previousIndexReadyRef.current
+      && indexReady
+      && previousIndexRevisionRef.current !== indexRevision
+      && !pendingRefreshScrollRef.current
+      && (isDesktopMetadataSearch || !tableScrollRef.current)
+    ) {
+      const currentScrollTop = tableScrollRef.current
+        ? tableScrollRef.current.scrollTop || 0
+        : lastScrollPositionRef.current?.scrollContextKey === scrollContextKey
+          ? lastScrollPositionRef.current.scrollTop
+          : 0;
+      if (currentScrollTop > 0) {
+        pendingRefreshScrollRef.current = {
+          scrollContextKey,
+          scrollTop: currentScrollTop,
+        };
+      }
+    }
+    previousScrollContextKeyRef.current = scrollContextKey;
+    previousIndexReadyRef.current = indexReady;
+    previousIndexRevisionRef.current = indexRevision;
+  }, [indexReady, indexRevision, isDesktopMetadataSearch, scrollContextKey]);
+
+  useLayoutEffect(() => {
     if (!previousRefreshingRef.current && refreshing) {
-      refreshScrollTopRef.current = tableScrollRef.current?.scrollTop || 0;
-    } else if (previousRefreshingRef.current && !refreshing) {
-      tableScrollRef.current?.scrollTo({ top: refreshScrollTopRef.current, left: 0, behavior: "auto" });
+      const currentScrollTop = tableScrollRef.current
+        ? tableScrollRef.current.scrollTop || 0
+        : lastScrollPositionRef.current?.scrollContextKey === scrollContextKeyRef.current
+          ? lastScrollPositionRef.current.scrollTop
+          : 0;
+      pendingRefreshScrollRef.current = {
+        scrollContextKey: scrollContextKeyRef.current,
+        scrollTop: currentScrollTop,
+      };
     }
     previousRefreshingRef.current = refreshing;
   }, [refreshing]);
 
+  useLayoutEffect(() => {
+    const pending = pendingRefreshScrollRef.current;
+    const action = getRefreshScrollRestoreAction({
+      pending,
+      scrollContextKey,
+      refreshing,
+      indexReady,
+      directoryLoading,
+      directoryError: Boolean(directoryError),
+      isDesktopMetadataSearch,
+      metadataSearchLoading: metadataSearch.loading,
+      hasActiveMetadataSearchResult: Boolean(activeMetadataSearchResult),
+      metadataSearchError,
+      contentSearchLoading: isContentSearchActive && contentSearchLoading,
+      contentSearchError: isContentSearchActive ? contentSearchError : "",
+      visibleCount: visibleFiles.length,
+      hasScrollContainer: Boolean(tableScrollRef.current),
+    });
+    if (action === "none" || action === "wait") return;
+    pendingRefreshScrollRef.current = null;
+    if (action === "restore" && tableScrollRef.current) {
+      restoreElementScrollTop(tableScrollRef.current, pending.scrollTop);
+      lastScrollPositionRef.current = {
+        scrollContextKey,
+        scrollTop: pending.scrollTop,
+      };
+    }
+  }, [
+    activeMetadataSearchResult,
+    contentSearchError,
+    contentSearchLoading,
+    directoryError,
+    directoryLoading,
+    indexReady,
+    isContentSearchActive,
+    isDesktopMetadataSearch,
+    metadataSearch.loading,
+    metadataSearchError,
+    refreshing,
+    scrollContextKey,
+    visibleFiles.length,
+  ]);
+
   useEffect(() => {
     setCurrentPage(1);
-  }, [contextKey, pageSize, sort]);
+  }, [contextKey, effectiveSort.direction, effectiveSort.key, pageSize]);
 
   useEffect(() => {
     const requestId = focusRequest?.requestId;
     if (!requestId || handledFocusRequestRef.current === requestId) return;
-    const hasFilters = filters.type || filters.tags.length || filters.groupIds.length;
+    const hasFilters = filters.type || filters.tags.length || filters.groupIds.length || directoryTypeFilter !== null;
     if (focusRequest.resetFilters && hasFilters) {
       setFilters({ type: "", tags: [], groupIds: [] });
+      setDirectoryTypeFilter(null);
       return;
     }
     const targetPage = getEntryPage(visibleFiles, focusRequest.fileId, pageSize);
@@ -287,24 +426,51 @@ export function LibraryPanel({
     handledFocusRequestRef.current = requestId;
     onFocusRequestHandled?.(requestId);
     if (focusRequest.scroll) {
-      window.requestAnimationFrame(() => selectedRowRef.current?.scrollIntoView({ block: "nearest", behavior: "auto" }));
+      window.requestAnimationFrame?.(() => selectedRowRef.current?.scrollIntoView?.({ block: "nearest", behavior: "auto" }));
     }
-  }, [currentPage, filters, focusRequest, onFocusRequestHandled, pageSize, setFilters, visibleFiles]);
+  }, [currentPage, directoryTypeFilter, filters, focusRequest, onFocusRequestHandled, pageSize, setFilters, visibleFiles]);
 
   useEffect(() => {
     const focusTargetPending = focusRequest?.fileId === selectedId
       && handledFocusRequestRef.current !== focusRequest?.requestId
       && sourceEntries.some((file) => file.id === selectedId);
-    if (focusTargetPending) return;
+    const repositionTargetPending = Boolean(repositioningId)
+      && repositioningId === selectedId
+      && sourceEntries.some((file) => file.id === selectedId);
+    if (focusTargetPending || repositionTargetPending) return;
     if (selectedId && visibleFiles.some((file) => file.id === selectedId)) return;
-    onSelectionChange(visibleFiles[0]?.id || "");
-  }, [focusRequest, onSelectionChange, selectedId, sourceEntries, visibleFiles]);
+    onSelectionChange?.(visibleFiles[0]?.id || "");
+  }, [focusRequest, onSelectionChange, repositioningId, selectedId, sourceEntries, visibleFiles]);
 
   useEffect(() => {
     if (headerCheckboxRef.current) headerCheckboxRef.current.indeterminate = !allPageSelected && somePageSelected;
   }, [allPageSelected, somePageSelected]);
 
+  const handleContextMenuClosed = useCallback((fileId) => {
+    setContextMenuTarget((current) => current?.fileId === fileId ? null : current);
+  }, []);
+
+  function handleFiltersChange(nextFilters) {
+    if (directoryView) {
+      setDirectoryTypeFilter(nextFilters?.type || "");
+      return;
+    }
+    setFilters(nextFilters);
+  }
+
+  function clearAllFilters() {
+    if (directoryView) {
+      setDirectoryTypeFilter("");
+      return;
+    }
+    setFilters({ type: "", tags: [], groupIds: [] });
+  }
+
   function clearFilter(key, value) {
+    if (directoryView) {
+      if (key === "type") setDirectoryTypeFilter("");
+      return;
+    }
     setFilters((current) => {
       if (key === "type") return { ...current, type: "" };
       const filterKey = key.startsWith("tag:") ? "tags" : "groupIds";
@@ -313,9 +479,9 @@ export function LibraryPanel({
   }
 
   function handleHeaderSort(columnKey) {
-    if (!onSortChange) return;
-    if (sort.key === columnKey) {
-      onSortChange({ key: columnKey, direction: sort.direction === "asc" ? "desc" : "asc" });
+    if (isRecentOpenedView || !onSortChange) return;
+    if (effectiveSort.key === columnKey) {
+      onSortChange({ key: columnKey, direction: effectiveSort.direction === "asc" ? "desc" : "asc" });
       return;
     }
     const defaultDirection = columnKey === "name" ? "asc" : "desc";
@@ -358,20 +524,23 @@ export function LibraryPanel({
     if (directoryView || busyFileId === file.id) return;
     event.preventDefault();
     onSelectionChange?.(file.id);
-    setContextMenuTarget({ fileId: file.id, x: event.clientX, y: event.clientY, nonce: Date.now() });
+    setContextMenuTarget({ fileId: file.id, x: event.clientX, y: event.clientY, nonce: ++contextMenuNonceRef.current });
   }
 
   const renderSortableHeader = (columnKey, label) => {
-    const active = sort.key === columnKey;
+    if (isRecentOpenedView) {
+      return <span className="table-header-static">{label}</span>;
+    }
+    const active = effectiveSort.key === columnKey;
     return (
       <button
         type="button"
         className={`table-sort-button ${active ? "is-active" : ""}`}
-        aria-label={`按${label}${active ? (sort.direction === "asc" ? "降序" : "升序") : "排序"}`}
+        aria-label={`按${label}${active ? (effectiveSort.direction === "asc" ? "降序" : "升序") : "排序"}`}
         onClick={() => handleHeaderSort(columnKey)}
       >
         <span>{label}</span>
-        {active && (sort.direction === "asc" ? <CaretUp size={12} weight="bold" aria-hidden="true" /> : <CaretDown size={12} weight="bold" aria-hidden="true" />)}
+        {active && (effectiveSort.direction === "asc" ? <CaretUp size={12} weight="bold" aria-hidden="true" /> : <CaretDown size={12} weight="bold" aria-hidden="true" />)}
       </button>
     );
   };
@@ -421,22 +590,53 @@ export function LibraryPanel({
         </div>
 
         <div className="library-toolbar-right">
-          <LibraryFilterMenu files={files} groups={groups} filters={filters} onChange={setFilters} onManageGroups={onManageGroups} />
+          <LibraryFilterMenu
+            files={sourceEntries}
+            groups={groups}
+            filters={effectiveFilters}
+            directory={isInDirectory}
+            onChange={handleFiltersChange}
+            onManageGroups={onManageGroups}
+          />
           <div className="sort-controls">
             <label className="sort-control">
               <span className="sr-only">排序字段</span>
-              <select aria-label="排序字段" value={sort.key} onChange={(event) => onSortChange({ ...sort, key: event.target.value })}>
-                {SORT_OPTIONS.map((option) => <option value={option.key} key={option.key}>{option.label}</option>)}
+              <select
+                aria-label="排序字段"
+                value={isRecentOpenedView ? "lastOpenedAt" : effectiveSort.key}
+                disabled={isRecentOpenedView}
+                title={isRecentOpenedView ? "最近打开固定按打开时间倒序排列" : undefined}
+                onChange={(event) => {
+                  if (isRecentOpenedView) return;
+                  onSortChange?.({ ...effectiveSort, key: event.target.value });
+                }}
+              >
+                {isRecentOpenedView ? (
+                  <option value="lastOpenedAt">按打开时间倒序</option>
+                ) : (
+                  sortOptions.map((option) => <option value={option.key} key={option.key}>{option.label}</option>)
+                )}
               </select>
             </label>
             <button
               type="button"
               className="sort-direction-button"
-              aria-label={sort.direction === "asc" ? "升序" : "降序"}
-              title={sort.direction === "asc" ? "当前升序，点击切为降序" : "当前降序，点击切为升序"}
-              onClick={() => onSortChange({ ...sort, direction: sort.direction === "asc" ? "desc" : "asc" })}
+              disabled={isRecentOpenedView}
+              aria-label={isRecentOpenedView ? "按打开时间倒序（固定）" : (effectiveSort.direction === "asc" ? "升序" : "降序")}
+              title={isRecentOpenedView ? "最近打开固定按打开时间倒序排列" : (effectiveSort.direction === "asc" ? "当前升序，点击切为降序" : "当前降序，点击切为升序")}
+              onClick={() => {
+                if (isRecentOpenedView) return;
+                onSortChange?.({
+                  key: effectiveSort.key,
+                  direction: effectiveSort.direction === "asc" ? "desc" : "asc",
+                });
+              }}
             >
-              {sort.direction === "asc" ? <CaretUp size={15} weight="bold" aria-hidden="true" /> : <CaretDown size={15} weight="bold" aria-hidden="true" />}
+              {isRecentOpenedView
+                ? <CaretDown size={15} weight="bold" aria-hidden="true" />
+                : effectiveSort.direction === "asc"
+                  ? <CaretUp size={15} weight="bold" aria-hidden="true" />
+                  : <CaretDown size={15} weight="bold" aria-hidden="true" />}
             </button>
           </div>
           <span className="result-count" aria-live="polite">{visibleFiles.length} / {totalEntryCount}</span>
@@ -475,7 +675,7 @@ export function LibraryPanel({
               <X size={12} weight="bold" aria-hidden="true" />
             </button>
           ))}
-          <button type="button" className="text-button active-filter-clear" onClick={() => setFilters({ type: "", tags: [], groupIds: [] })}>清空</button>
+          <button type="button" className="text-button active-filter-clear" onClick={clearAllFilters}>清空</button>
         </div>
       )}
 
@@ -490,7 +690,9 @@ export function LibraryPanel({
           <span>{directoryError.message}</span>
           <div className="empty-state-actions">
             {directoryError.retryable !== false && <button type="button" className="text-button" onClick={onRetryDirectory}>重新读取</button>}
-            {onReposition && directoryError.folder && <button type="button" className="text-button" onClick={() => onReposition(directoryError.folder)}>重新定位</button>}
+            {onReposition && directoryError.canReposition && directoryError.folder && (
+              <button type="button" className="text-button" onClick={() => onReposition(directoryError.folder)}>重新定位</button>
+            )}
             <button type="button" className="text-button" onClick={() => onOpenBreadcrumb(-1)}>返回资料库</button>
           </div>
         </div>
@@ -500,7 +702,7 @@ export function LibraryPanel({
         <EmptyState icon={<Clock size={28} weight="regular" />} title="正在搜索正文" description="请稍候。" />
       ) : visibleFiles.length ? (
         <div className={`file-table ${!directoryView && selectedIds.length > 0 ? "has-bulk-bar" : ""}`}>
-          <div ref={tableScrollRef} className="file-table-scroll" data-testid="recent-list">
+          <div ref={setTableScrollRef} className="file-table-scroll" data-testid="recent-list" onScroll={handleTableScroll}>
             <table className="file-table-grid">
               <caption className="sr-only">{directoryView ? "当前文件夹内容" : getNavigationLabel(activeNav)}，显示 {visibleFiles.length} 项，共 {totalEntryCount} 项</caption>
               <thead>
@@ -605,7 +807,7 @@ export function LibraryPanel({
                           contextKey={contextKey}
                           busy={busyFileId === file.id}
                           contextMenuPoint={contextMenuTarget?.fileId === file.id ? contextMenuTarget : null}
-                          onContextMenuClosed={() => setContextMenuTarget((current) => current?.fileId === file.id ? null : current)}
+                          onContextMenuClosed={handleContextMenuClosed}
                           onFavorite={onFavorite}
                           onRemove={onRemove}
                           onCopy={onCopy}
@@ -655,15 +857,15 @@ export function LibraryPanel({
       ) : (
         <EmptyState
           icon={<MagnifyingGlass size={28} weight="regular" />}
-          title={getEmptyTitle({ activeNav, directoryView, searchQuery, filters })}
-          description={getEmptyDescription({ activeNav, directoryView, searchQuery, filters })}
+          title={getEmptyTitle({ activeNav, directoryView, searchQuery, filters: effectiveFilters })}
+          description={getEmptyDescription({ activeNav, directoryView, searchQuery, filters: effectiveFilters })}
           actions={getEmptyActions({
             activeNav,
             directoryView,
             searchQuery,
-            filters,
+            filters: effectiveFilters,
             onClearSearch,
-            onClearFilters: () => setFilters({ type: "", tags: [], groupIds: [] }),
+            onClearFilters: clearAllFilters,
             onOpenBreadcrumb,
             onImport,
             onManageGroups,
@@ -691,4 +893,16 @@ export function LibraryPanel({
       )}
     </section>
   );
+}
+
+function restoreElementScrollTop(element, top) {
+  if (!element) return;
+  const safeTop = Number.isFinite(top) && top >= 0 ? top : 0;
+  if (typeof element.scrollTo === "function") {
+    element.scrollTo({ top: safeTop, left: 0, behavior: "auto" });
+    return;
+  }
+  if ("scrollTop" in element) {
+    element.scrollTop = safeTop;
+  }
 }

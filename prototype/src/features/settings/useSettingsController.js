@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getOperationError } from "../../lib/ipcContracts.js";
 import { loadSettings, updateSettings } from "./settingsApi.js";
-import { DEFAULT_SETTINGS, mergeSettingsFields, normalizeSettings } from "./settingsModel.js";
+import {
+  DEFAULT_SETTINGS,
+  getChangedListPreferences,
+  mergeSettingsFields,
+  normalizeSettings,
+} from "./settingsModel.js";
 
 export function useSettingsController({ isTauriRuntime, showToast, onSortChange, onPageSizeChange }) {
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
@@ -9,20 +14,40 @@ export function useSettingsController({ isTauriRuntime, showToast, onSortChange,
   const [settingsLoading, setSettingsLoading] = useState(isTauriRuntime);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const settingsRef = useRef(DEFAULT_SETTINGS);
+  const initializedRef = useRef(false);
   const showToastRef = useRef(showToast);
+  const onSortChangeRef = useRef(onSortChange);
+  const onPageSizeChangeRef = useRef(onPageSizeChange);
 
   showToastRef.current = showToast;
+  onSortChangeRef.current = onSortChange;
+  onPageSizeChangeRef.current = onPageSizeChange;
+
+  const applySettings = useCallback((value, { initial = false } = {}) => {
+    const previous = settingsRef.current;
+    const normalized = normalizeSettings(value);
+    const preferences = getChangedListPreferences(previous, normalized, { initial });
+    settingsRef.current = normalized;
+    setSettings(normalized);
+    if (preferences.shouldUpdateSort) onSortChangeRef.current?.(preferences.sort);
+    if (preferences.shouldUpdatePageSize) onPageSizeChangeRef.current?.(preferences.pageSize);
+    return normalized;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     loadSettings()
       .then((loadedSettings) => {
         if (cancelled) return;
-        applySettings(loadedSettings);
+        const initial = !initializedRef.current;
+        initializedRef.current = true;
+        applySettings(loadedSettings, { initial });
         if (loadedSettings.warning) showToastRef.current(loadedSettings.warning);
       })
       .catch(() => {
-        if (!cancelled) showToastRef.current("无法读取本地设置，已使用默认设置");
+        if (cancelled) return;
+        initializedRef.current = true;
+        showToastRef.current("无法读取本地设置，已使用默认设置");
       })
       .finally(() => {
         if (!cancelled) setSettingsLoading(false);
@@ -30,16 +55,7 @@ export function useSettingsController({ isTauriRuntime, showToast, onSortChange,
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  const applySettings = useCallback((value) => {
-    const normalized = normalizeSettings(value);
-    settingsRef.current = normalized;
-    setSettings(normalized);
-    onSortChange(normalized.defaultSort);
-    onPageSizeChange(normalized.pageSize);
-    return normalized;
-  }, [onPageSizeChange, onSortChange]);
+  }, [applySettings]);
 
   const handleSettingsSave = useCallback(async (nextSettings, editedFields = undefined) => {
     if (settingsSaving) return;

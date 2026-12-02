@@ -268,13 +268,6 @@ where
                 report_progress(&mut report, &result, current_name);
                 continue;
             }
-            if result.candidate_count >= policy.max_entries {
-                result.truncated = true;
-                record_skipped(&mut result, "达到导入条目上限");
-                report_progress(&mut report, &result, current_name);
-                break 'walk;
-            }
-
             result.candidate_count += 1;
             if !policy.include_unsupported && type_info_for_path(&canonical).is_none() {
                 record_skipped(&mut result, "文件类型不在导入范围");
@@ -284,6 +277,12 @@ where
 
             match build_file_entry(canonical, &metadata) {
                 Some(entry) => {
+                    if result.entries.len() >= policy.max_entries {
+                        result.truncated = true;
+                        record_skipped(&mut result, "达到导入条目上限");
+                        report_progress(&mut report, &result, current_name);
+                        break 'walk;
+                    }
                     let entry_bytes = entry_metadata_size(&entry);
                     if entry_metadata_bytes.saturating_add(entry_bytes) > MAX_ENTRY_METADATA_BYTES {
                         result.truncated = true;
@@ -454,6 +453,37 @@ mod tests {
             .skipped_reasons
             .iter()
             .any(|reason| reason == "跳过隐藏或系统项"));
+    }
+
+    #[test]
+    fn unsupported_files_do_not_consume_the_entry_limit() {
+        let root =
+            std::env::temp_dir().join(format!("recursive-import-quota-{}", std::process::id()));
+        // Roots are visited in reverse order; one file per root fixes the scan order.
+        let roots = ["after/after.bin", "accepted/first.txt", "before/before.bin"].map(|file| {
+            let path = root.join(file);
+            let parent = path.parent().unwrap();
+            std::fs::create_dir_all(parent).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            parent.to_string_lossy().into_owned()
+        });
+        let result = scan_paths_recursive(
+            &roots,
+            RecursiveImportPolicy {
+                max_entries: 1,
+                ..RecursiveImportPolicy::default()
+            },
+            || false,
+            |_| {},
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        let result = result.expect("fixture roots should be readable");
+
+        assert_eq!(result.candidate_count, 3);
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].name, "first.txt");
+        assert_eq!(result.skipped_count, 2);
+        assert!(!result.truncated);
     }
 
     #[test]

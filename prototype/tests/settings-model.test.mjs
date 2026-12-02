@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   PAGE_SIZE_OPTIONS,
   formatByteLimit,
+  getChangedListPreferences,
   getChangedSettingsFields,
   mergeSettingsFields,
   normalizeSettings,
@@ -66,4 +67,54 @@ test("merges only fields edited in a stale settings draft", () => {
     ...latest,
     pageSize: 10,
   });
+});
+
+test("only flags list preferences that actually changed unless initial load", () => {
+  const base = normalizeSettings({
+    revision: 1,
+    defaultSort: { key: "modifiedAt", direction: "desc" },
+    pageSize: 20,
+    hideToTray: false,
+    showFloatingWindow: true,
+  });
+
+  assert.deepEqual(
+    getChangedListPreferences(base, { ...base, hideToTray: true, showFloatingWindow: false }),
+    {
+      shouldUpdateSort: false,
+      sort: { key: "modifiedAt", direction: "desc" },
+      shouldUpdatePageSize: false,
+      pageSize: 20,
+    },
+  );
+
+  assert.deepEqual(
+    getChangedListPreferences(base, { ...base, hideToTray: true }, { initial: true }),
+    {
+      shouldUpdateSort: true,
+      sort: { key: "modifiedAt", direction: "desc" },
+      shouldUpdatePageSize: true,
+      pageSize: 20,
+    },
+  );
+
+  assert.deepEqual(
+    getChangedListPreferences(base, { ...base, defaultSort: { key: "modifiedAt", direction: "asc" } }),
+    {
+      shouldUpdateSort: true,
+      sort: { key: "modifiedAt", direction: "asc" },
+      shouldUpdatePageSize: false,
+      pageSize: 20,
+    },
+  );
+
+  assert.deepEqual(
+    getChangedListPreferences(base, { ...base, pageSize: 50 }),
+    {
+      shouldUpdateSort: false,
+      sort: { key: "modifiedAt", direction: "desc" },
+      shouldUpdatePageSize: true,
+      pageSize: 50,
+    },
+  );
 });

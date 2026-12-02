@@ -16,21 +16,6 @@ use super::{
 
 const MAX_BATCH_IDS: usize = 500;
 
-pub fn cancel_batch_operation(
-    operation_id: String,
-    state: State<'_, BatchState>,
-) -> Result<(), CommandError> {
-    if !is_valid_batch_id(&operation_id) {
-        return Err(command_error(
-            "invalid-operation-id",
-            "批量操作标识无效",
-            false,
-            "unchanged",
-        ));
-    }
-    state.cancel(&operation_id)
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardCopyResult {
@@ -499,11 +484,14 @@ pub async fn batch_set_group(
 
 #[tauri::command]
 pub fn undo_last(
+    expected_revision: Option<u64>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<IndexMutationResult, CommandError> {
     let repository = IndexRepository::new(state.inner());
-    let outcome = repository.undo_last().map_err(structured_storage_error)?;
+    let outcome = repository
+        .undo_last(expected_revision)
+        .map_err(structured_storage_error)?;
     let changed_ids = outcome.value.clone();
     super::emit_index_changed(&app, outcome.revision, changed_ids.clone(), "undo");
     Ok(IndexMutationResult {

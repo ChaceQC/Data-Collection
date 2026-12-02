@@ -141,6 +141,27 @@ export function upsertOperationRecord(records, record) {
   return next.slice(0, OPERATION_HISTORY_LIMIT);
 }
 
+export function isOperationInProgress(record) {
+  return record?.status === "in-progress";
+}
+
+export function retainInProgressOperations(records) {
+  return Array.isArray(records) ? records.filter(isOperationInProgress) : [];
+}
+
+export function removeClearedFinishedOperations(records, clearableRecords = null) {
+  if (!Array.isArray(records)) return [];
+  if (!(clearableRecords instanceof Map)) {
+    return retainInProgressOperations(records);
+  }
+  return records.filter((record) => {
+    if (isOperationInProgress(record)) return true;
+    const captured = clearableRecords.get(record?.id);
+    if (!captured) return true;
+    return record.startedAt !== captured.startedAt || record.finishedAt !== captured.finishedAt;
+  });
+}
+
 export function getOperationLabel(operation) {
   return OPERATION_LABELS[operation] || "本地操作";
 }

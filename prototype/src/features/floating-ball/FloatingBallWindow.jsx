@@ -26,6 +26,7 @@ import { useFloatingBallRecords } from "./useFloatingBallRecords.js";
 import {
   DEFAULT_FLOATING_PLACEMENT,
   getFloatingLibraryCountPresentation,
+  openMainWindowFromFloating,
 } from "./floatingBallModel.js";
 
 const IS_TAURI_RUNTIME = canUseFloatingBallRuntime();
@@ -260,7 +261,7 @@ export function FloatingBallWindow() {
     setActionBusyId(entry.id);
     try {
       await openMainFromFloating(entry.id, action);
-      if (!pinned && !await hoverController.explicitClose()) {
+      if (!pinnedRef.current && !await hoverController.explicitClose()) {
         showFeedback("主窗口已打开，但悬浮球无法收起，请重试", "partial-error");
       }
     } catch (error) {
@@ -291,16 +292,25 @@ export function FloatingBallWindow() {
   }
 
   async function handleOpenLibrary() {
+    if (actionBusyRef.current) return;
     if (!IS_TAURI_RUNTIME) {
       showFeedback("浏览器演示仅展示文件库，未打开主窗口", "partial-error");
       return;
     }
+    actionBusyRef.current = "__open-library__";
+    setActionBusyId("__open-library__");
     try {
-      if (!pinned && !await hoverController.explicitClose()) return;
-      await showMainWindow();
-    } catch (error) {
-      const message = typeof error === "string" ? error : error?.message;
-      showFeedback(typeof message === "string" && message.length <= 180 ? message : "主窗口无法打开，请重试", "error");
+      await openMainWindowFromFloating({
+        isTauriRuntime: IS_TAURI_RUNTIME,
+        showMainWindow,
+        isPinned: () => pinnedRef.current,
+        explicitClose: () => hoverController.explicitClose(),
+        showFeedback,
+        formatError: getOperationError,
+      });
+    } finally {
+      actionBusyRef.current = "";
+      setActionBusyId("");
     }
   }
 

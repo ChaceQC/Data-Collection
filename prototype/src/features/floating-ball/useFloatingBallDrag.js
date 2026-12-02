@@ -7,6 +7,7 @@ import {
   startFloatingDrag,
 } from "./floatingBallApi.js";
 import {
+  FLOATING_BALL_CONSTANTS,
   getPanelDirection,
   getSnapPlacement,
   physicalToDipPosition,
@@ -17,7 +18,8 @@ import {
   resolveWorkArea,
 } from "./useFloatingBallWindowGeometry.js";
 
-const DRAG_START_THRESHOLD_PX = 5;
+export const DRAG_START_THRESHOLD_PX = 5;
+const MAX_HANDOFF_COORD_PX = 32_768;
 
 export function useFloatingBallDrag({
   isTauriRuntime,
@@ -35,9 +37,9 @@ export function useFloatingBallDrag({
   const showFeedbackRef = useRef(showFeedback);
   const movingRef = useRef(false);
   const pointerStartRef = useRef(null);
+  const dragSessionRef = useRef(null);
   const dragMovedRef = useRef(false);
   const dragStartedRef = useRef(false);
-  const dragEndedRef = useRef(false);
   const nativeDragStartedRef = useRef(false);
   const clickResetTimerRef = useRef(null);
   const disposedRef = useRef(false);
@@ -47,6 +49,10 @@ export function useFloatingBallDrag({
     disposedRef.current = false;
     return () => {
       disposedRef.current = true;
+      releaseCapturedPointer(pointerStartRef.current);
+      releaseCapturedPointer(dragSessionRef.current);
+      pointerStartRef.current = null;
+      dragSessionRef.current = null;
       clearTimeout(clickResetTimerRef.current);
       endControllerDrag({ reopen: false });
     };
@@ -61,24 +67,59 @@ export function useFloatingBallDrag({
   }
 
   function handleBallPointerDown(event) {
-    if (disposedRef.current || !isTauriRuntime || event.button !== 0 || movingRef.current) return;
+    if (
+      disposedRef.current
+      || !isTauriRuntime
+      || event.button !== 0
+      || event.isPrimary === false
+      || movingRef.current
+    ) {
+      return;
+    }
+    const start = createFloatingDragStartSnapshot(event);
+    if (!start) return;
     clearTimeout(clickResetTimerRef.current);
-    pointerStartRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    releaseCapturedPointer(pointerStartRef.current);
+    pointerStartRef.current = start;
+    dragSessionRef.current = null;
     dragMovedRef.current = false;
     dragStartedRef.current = false;
-    dragEndedRef.current = false;
     nativeDragStartedRef.current = false;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    try {
+      event.currentTarget?.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore synthetic/detached pointer capture errors so click and drag remain usable.
+    }
   }
 
   function handleBallPointerMove(event) {
-    const start = pointerStartRef.current;
-    if (disposedRef.current || !isTauriRuntime || !start || start.id !== event.pointerId || dragStartedRef.current) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_START_THRESHOLD_PX) return;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (disposedRef.current || !isTauriRuntime || nativeDragStartedRef.current) return;
+    if (dragStartedRef.current) {
+      updateFloatingDragSession(dragSessionRef.current, event);
+      return;
     }
+    const start = pointerStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const delta = resolvePointerDeltaDip(start, event);
+    if (!delta || Math.hypot(delta.x, delta.y) < DRAG_START_THRESHOLD_PX) return;
+
+    const session = {
+      pointerId: start.pointerId,
+      captureTarget: start.captureTarget,
+      startClientX: start.clientX,
+      startClientY: start.clientY,
+      startScreenX: start.screenX,
+      startScreenY: start.screenY,
+      grabOffsetDipX: start.grabOffsetDipX,
+      grabOffsetDipY: start.grabOffsetDipY,
+      deltaDipX: delta.x,
+      deltaDipY: delta.y,
+      scaleFactor: start.scaleFactor,
+      released: false,
+      cancelled: false,
+    };
     pointerStartRef.current = null;
+    dragSessionRef.current = session;
     dragStartedRef.current = true;
     dragMovedRef.current = true;
     movingRef.current = true;
@@ -86,8 +127,16 @@ export function useFloatingBallDrag({
     setStatus("moving");
     void startControllerDrag()
       .then(async (prepared) => {
-        if (disposedRef.current || !prepared || dragEndedRef.current || !movingRef.current) {
-          if (!disposedRef.current && (!prepared || dragEndedRef.current)) {
+        if (
+          disposedRef.current
+          || !prepared
+          || session.cancelled
+          || dragSessionRef.current !== session
+          || !movingRef.current
+        ) {
+          if (!disposedRef.current && dragSessionRef.current === session && (!prepared || session.cancelled)) {
+            releaseCapturedPointer(session);
+            dragSessionRef.current = null;
             dragStartedRef.current = false;
             movingRef.current = false;
             setMoving(false);
@@ -95,13 +144,18 @@ export function useFloatingBallDrag({
           }
           return;
         }
+        const handoff = createFloatingDragHandoff(session);
         nativeDragStartedRef.current = true;
-        const dragResult = await startFloatingDrag();
+        releaseCapturedPointer(session);
+        dragSessionRef.current = null;
+        const dragResult = await startFloatingDrag(handoff);
         if (disposedRef.current) return;
         await finishMove(dragResult);
       })
       .catch(() => {
-        if (disposedRef.current) return;
+        if (disposedRef.current || (session.cancelled && dragSessionRef.current !== session)) return;
+        releaseCapturedPointer(session);
+        if (dragSessionRef.current === session) dragSessionRef.current = null;
         endControllerDrag({ reopen: false });
         nativeDragStartedRef.current = false;
         dragStartedRef.current = false;
@@ -114,25 +168,54 @@ export function useFloatingBallDrag({
 
   function handleBallPointerUp(event) {
     if (disposedRef.current) return;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (!dragStartedRef.current) {
+      const start = pointerStartRef.current;
+      if (start && start.pointerId === event.pointerId) {
+        releaseCapturedPointer(start, event.currentTarget);
+        pointerStartRef.current = null;
+      } else {
+        releaseEventPointerCapture(event);
+      }
+      return;
     }
-    pointerStartRef.current = null;
-    if (!dragStartedRef.current) return;
     // Once native drag is active, Rust tracks the real hardware mouse button
     // until release (ReleaseCapture triggers pointercancel inside WebView2).
     if (nativeDragStartedRef.current) return;
-    dragEndedRef.current = true;
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId || session.cancelled || session.released) return;
+    updateFloatingDragSession(session, event);
+    session.released = true;
+    releaseCapturedPointer(session, event.currentTarget);
+  }
+
+  function handleBallPointerCancel(event) {
+    if (disposedRef.current) return;
+    if (!dragStartedRef.current) {
+      const start = pointerStartRef.current;
+      if (start && start.pointerId === event.pointerId) {
+        releaseCapturedPointer(start, event.currentTarget);
+        pointerStartRef.current = null;
+      } else {
+        releaseEventPointerCapture(event);
+      }
+      return;
+    }
+    if (nativeDragStartedRef.current) return;
+    const session = dragSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    if (session.released) {
+      releaseCapturedPointer(session, event.currentTarget);
+      return;
+    }
+    session.cancelled = true;
+    releaseCapturedPointer(session, event.currentTarget);
+    dragSessionRef.current = null;
     dragStartedRef.current = false;
     endControllerDrag({ reopen: false });
     movingRef.current = false;
     setMoving(false);
     setStatus(nearRef.current ? "near" : "idle");
     clearDragMovedSoon();
-  }
-
-  function handleBallPointerCancel(event) {
-    handleBallPointerUp(event);
   }
 
   function handleBallClick(toggle) {
@@ -167,7 +250,11 @@ export function useFloatingBallDrag({
       showFeedbackRef.current("位置无法保存，下次启动可能回到安全默认位置", "error");
     } finally {
       if (disposedRef.current) return;
-      endControllerDrag({ reopen: false });
+      const dragEndOptions = resolvePostDragEndOptions(dragResult, saveFailed);
+      if (typeof dragEndOptions.cursorOnBall === "boolean") {
+        nearRef.current = dragEndOptions.cursorOnBall;
+      }
+      endControllerDrag(dragEndOptions);
       nativeDragStartedRef.current = false;
       dragStartedRef.current = false;
       movingRef.current = false;
@@ -185,6 +272,164 @@ export function useFloatingBallDrag({
     handleBallPointerUp,
     moving,
   };
+}
+
+export function createFloatingDragStartSnapshot(event, options = {}) {
+  if (!Number.isFinite(event?.clientX) || !Number.isFinite(event?.clientY)) return null;
+  const slotRect = normalizeSlotRect(options.slotRect) || readBallSlotRect(event.currentTarget);
+  const scaleFactor = normalizeDragScaleFactor(options.scaleFactor ?? readWindowScaleFactor());
+  const hasScreen = hasScreenCoordinates(event);
+  return {
+    pointerId: event.pointerId,
+    captureTarget: event.currentTarget || null,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    screenX: hasScreen ? event.screenX : null,
+    screenY: hasScreen ? event.screenY : null,
+    grabOffsetDipX: event.clientX - slotRect.left,
+    grabOffsetDipY: event.clientY - slotRect.top,
+    scaleFactor,
+  };
+}
+
+export function updateFloatingDragSession(session, event) {
+  if (!session || session.cancelled || session.released || session.pointerId !== event?.pointerId) return false;
+  const delta = resolvePointerDeltaDip({
+    clientX: session.startClientX,
+    clientY: session.startClientY,
+    screenX: session.startScreenX,
+    screenY: session.startScreenY,
+  }, event);
+  if (!delta) return false;
+  session.deltaDipX = delta.x;
+  session.deltaDipY = delta.y;
+  return true;
+}
+
+function resolvePointerDeltaDip(origin, event) {
+  if (
+    origin?.screenX !== null
+    && origin?.screenX !== undefined
+    && origin?.screenY !== null
+    && origin?.screenY !== undefined
+    && hasScreenCoordinates(event)
+  ) {
+    return {
+      x: event.screenX - origin.screenX,
+      y: event.screenY - origin.screenY,
+    };
+  }
+  if (
+    Number.isFinite(origin?.clientX)
+    && Number.isFinite(origin?.clientY)
+    && Number.isFinite(event?.clientX)
+    && Number.isFinite(event?.clientY)
+  ) {
+    return {
+      x: event.clientX - origin.clientX,
+      y: event.clientY - origin.clientY,
+    };
+  }
+  return null;
+}
+
+export function createFloatingDragHandoff(session) {
+  const scaleFactor = normalizeDragScaleFactor(session?.scaleFactor);
+  return {
+    grabOffsetX: toPhysicalPixels(session?.grabOffsetDipX, scaleFactor),
+    grabOffsetY: toPhysicalPixels(session?.grabOffsetDipY, scaleFactor),
+    deltaX: toPhysicalPixels(session?.deltaDipX, scaleFactor),
+    deltaY: toPhysicalPixels(session?.deltaDipY, scaleFactor),
+    released: Boolean(session?.released),
+  };
+}
+
+export function resolvePostDragEndOptions(dragResult, saveFailed = false) {
+  if (saveFailed || typeof dragResult?.cursorOnBall !== "boolean") {
+    return { reopen: false };
+  }
+  return {
+    reopen: dragResult.cursorOnBall,
+    cursorOnBall: dragResult.cursorOnBall,
+  };
+}
+
+function readWindowScaleFactor() {
+  return normalizeDragScaleFactor(globalThis.window?.devicePixelRatio);
+}
+
+function normalizeDragScaleFactor(value) {
+  const factor = Number(value);
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+function hasScreenCoordinates(event) {
+  return Number.isFinite(event?.screenX) && Number.isFinite(event?.screenY);
+}
+
+function normalizeSlotRect(rect) {
+  if (
+    rect
+    && Number.isFinite(rect.left)
+    && Number.isFinite(rect.top)
+    && Number.isFinite(rect.width)
+    && Number.isFinite(rect.height)
+    && rect.width > 0
+    && rect.height > 0
+  ) {
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+  return null;
+}
+
+function readBallSlotRect(target) {
+  const slot = target?.closest?.(".floating-ball-slot") || target?.parentElement || null;
+  const rect = typeof slot?.getBoundingClientRect === "function" ? slot.getBoundingClientRect() : null;
+  return normalizeSlotRect(rect) || {
+    left: 0,
+    top: 0,
+    width: FLOATING_BALL_CONSTANTS.ballSizeDip,
+    height: FLOATING_BALL_CONSTANTS.ballSizeDip,
+  };
+}
+
+function toPhysicalPixels(dipValue, scaleFactor) {
+  const raw = Math.round((Number(dipValue) || 0) * scaleFactor);
+  const clamped = Math.max(-MAX_HANDOFF_COORD_PX, Math.min(MAX_HANDOFF_COORD_PX, raw));
+  return Object.is(clamped, -0) ? 0 : clamped;
+}
+
+function releaseCapturedPointer(holder, fallbackTarget = null) {
+  if (!holder) return;
+  const target = holder.captureTarget || fallbackTarget;
+  const pointerId = holder.pointerId;
+  holder.captureTarget = null;
+  if (!target || pointerId === undefined) return;
+  try {
+    if (target.hasPointerCapture?.(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Pointer capture may already have been released by WebView2 or window teardown.
+  }
+}
+
+function releaseEventPointerCapture(event) {
+  const target = event?.currentTarget;
+  const pointerId = event?.pointerId;
+  if (!target || pointerId === undefined) return;
+  try {
+    if (target.hasPointerCapture?.(pointerId)) {
+      target.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Ignore release errors for synthetic or already-released captures.
+  }
 }
 
 async function resolvePostDragSnapshot(dragResult) {

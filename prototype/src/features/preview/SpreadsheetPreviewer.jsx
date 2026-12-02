@@ -172,7 +172,11 @@ export function SpreadsheetPreviewer({ content, onFailure, onReady, ...failureAc
       {state.workbook.truncatedSheets && <div className="preview-notice">工作表超过 100 个，仅显示前 100 个。</div>}
       {currentSheet?.truncated && <div className="preview-notice">当前工作表超过首屏限制，仅显示前 500 行、50 列。</div>}
       {!currentSheet || !currentSheet.rows.length ? (
-        <div className="preview-empty-table">当前工作表没有可显示的单元格。</div>
+        <div className="preview-empty-table">
+          {currentSheet?.truncated
+            ? "首屏范围内没有可显示的单元格，工作表后面仍有内容未显示。"
+            : "当前工作表没有可显示的单元格。"}
+        </div>
       ) : (
         <div className="preview-table-scroll">
           <table className="preview-spreadsheet-table">

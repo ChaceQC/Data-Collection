@@ -49,6 +49,11 @@ pub use types::{ContentIndexError, ContentIndexStatus, ContentSearchSnapshot, Co
 
 pub(crate) type ContentDocuments = HashMap<String, Arc<ContentDocument>>;
 
+pub(crate) enum ContentSyncTrigger {
+    IndexRevision,
+    ManualRefresh,
+}
+
 #[derive(Clone, Debug)]
 pub struct ContentIndexState {
     path: Arc<Mutex<Option<PathBuf>>>,

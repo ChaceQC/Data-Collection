@@ -1,5 +1,6 @@
 use super::{
-    ContentIndexError, ContentIndexState, MAX_CONTENT_FILE_BYTES, MAX_CONTENT_INDEX_BYTES,
+    ContentIndexError, ContentIndexState, ContentSyncTrigger, MAX_CONTENT_FILE_BYTES,
+    MAX_CONTENT_INDEX_BYTES,
 };
 use crate::filesystem::IndexEntry;
 use std::{fs, path::PathBuf, time::SystemTime};
@@ -178,7 +179,7 @@ fn coalesces_pending_syncs_and_stops_an_older_revision_before_commit() {
         tags: Vec::new(),
         group_id: None,
     };
-    assert!(state.enqueue_sync(1, vec![first_entry]));
+    assert!(state.enqueue_sync(1, vec![first_entry], ContentSyncTrigger::IndexRevision));
     let _ = state
         .take_pending_sync()
         .expect("first sync should be queued");
@@ -201,7 +202,11 @@ fn coalesces_pending_syncs_and_stops_an_older_revision_before_commit() {
         tags: Vec::new(),
         group_id: None,
     };
-    assert!(!state.enqueue_sync(2, vec![latest_entry.clone()]));
+    assert!(!state.enqueue_sync(
+        2,
+        vec![latest_entry.clone()],
+        ContentSyncTrigger::IndexRevision
+    ));
     assert!(state.has_pending_sync_after(1));
     assert!(
         state

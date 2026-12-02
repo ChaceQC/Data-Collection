@@ -155,6 +155,28 @@ export function makeDirectoryTarget(directoryId, relativePath = []) {
   return { directoryId: assertOpaqueId(directoryId, "directoryId"), relativePath: normalizeRelativePath(relativePath) };
 }
 
+const MAX_FLOATING_DRAG_COORD_PX = 32_768;
+
+export function makeUndoLastArgs(expectedRevision) {
+  if (expectedRevision === undefined) return undefined;
+  return { expectedRevision: nonNegativeInteger(expectedRevision, "undo_last", "expectedRevision") };
+}
+
+export function makeFloatingDragArgs(handoff) {
+  if (handoff === undefined) return undefined;
+  const command = "start_floating_drag";
+  const source = record(handoff, command);
+  return {
+    handoff: {
+      grabOffsetX: boundedInteger(source.grabOffsetX, command, "handoff.grabOffsetX", -MAX_FLOATING_DRAG_COORD_PX, MAX_FLOATING_DRAG_COORD_PX),
+      grabOffsetY: boundedInteger(source.grabOffsetY, command, "handoff.grabOffsetY", -MAX_FLOATING_DRAG_COORD_PX, MAX_FLOATING_DRAG_COORD_PX),
+      deltaX: boundedInteger(source.deltaX, command, "handoff.deltaX", -MAX_FLOATING_DRAG_COORD_PX, MAX_FLOATING_DRAG_COORD_PX),
+      deltaY: boundedInteger(source.deltaY, command, "handoff.deltaY", -MAX_FLOATING_DRAG_COORD_PX, MAX_FLOATING_DRAG_COORD_PX),
+      released: boolean(source.released, command, "handoff.released"),
+    },
+  };
+}
+
 export function parseIndexSnapshot(value, command = "load_file_index") {
   if (Array.isArray(value)) return { entries: value.map((entry) => parseIndexEntry(entry, command)), groups: [], revision: 0, recovery: null, undo: null };
   const source = record(value, command);
@@ -271,6 +293,14 @@ export function parseBatchMutationResult(value, command = "batch-mutation") {
     results,
     cancelled: boolean(source.cancelled, command, "cancelled"),
     timedOut: boolean(source.timedOut, command, "timedOut"),
+  };
+}
+
+export function parseBatchCancelResult(value, command = "cancel_batch_operation") {
+  const source = record(value, command);
+  return {
+    ...source,
+    requested: boolean(source.requested, command, "requested"),
   };
 }
 
@@ -743,6 +773,7 @@ function opaqueIdArray(value, command, field) {
 export function parseFloatingDragResult(value, command = "start_floating_drag") {
   const source = record(value, command);
   const moved = boolean(source.moved, command, "moved");
+  const cursorOnBall = boolean(source.cursorOnBall, command, "cursorOnBall");
   const x = integer(source.x, command, "x");
   const y = integer(source.y, command, "y");
   const scaleFactor = Number(source.scaleFactor);
@@ -757,12 +788,18 @@ export function parseFloatingDragResult(value, command = "start_floating_drag") 
     width: nonNegativeInteger(workAreaSource.width, command, "workArea.width"),
     height: nonNegativeInteger(workAreaSource.height, command, "workArea.height"),
   };
-  return { moved, x, y, scaleFactor, monitorKey, workArea };
+  return { moved, cursorOnBall, x, y, scaleFactor, monitorKey, workArea };
 }
 
 function integer(value, command, field) {
   if (!Number.isSafeInteger(value)) throw contractError(command, `${field} 字段无效`);
   return value;
+}
+
+function boundedInteger(value, command, field, minimum, maximum) {
+  const parsed = integer(value, command, field);
+  if (parsed < minimum || parsed > maximum) throw contractError(command, `${field} 字段超出范围`);
+  return parsed;
 }
 
 function nonNegativeInteger(value, command, field) {

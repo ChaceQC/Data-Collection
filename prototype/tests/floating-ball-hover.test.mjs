@@ -169,3 +169,80 @@ test("direct pointer hover accelerates a slower pending near-open timer", async 
   assert.equal(controller.getState(), "open");
   controller.dispose();
 });
+
+test("F18: endDrag with cursorOnBall=true resumes hover regardless of stale pre-drag presence and still auto-closes on leave", async () => {
+  const controller = createFloatingBallHoverController({ openDelayMs: 2, closeDelayMs: 5 });
+
+  // Simulate stale false presence (e.g. pointerleave fired during native drag and near was false).
+  assert.equal(await controller.beginDrag(), true);
+  assert.equal(controller.getState(), "dragging");
+  assert.equal(controller.getSnapshot().suppressOpen, true);
+
+  controller.endDrag({ reopen: true, cursorOnBall: true });
+  assert.equal(controller.getState(), "hover-pending");
+  assert.equal(controller.getSnapshot().suppressOpen, false);
+  assert.equal(controller.getSnapshot().pointerInside, false);
+  assert.equal(controller.getSnapshot().near, true);
+
+  await wait(10);
+  assert.equal(controller.getState(), "open");
+
+  // Moving away after drag must auto-collapse via nearChanged(false) even without a DOM pointerleave.
+  controller.nearChanged(false);
+  await wait(12);
+  assert.equal(controller.getState(), "collapsed");
+  controller.dispose();
+});
+
+test("F18: endDrag with cursorOnBall=false clears stale presence, avoids false popup, and recovers on explicit enter or leave-reenter", async () => {
+  const controller = createFloatingBallHoverController({ openDelayMs: 2, closeDelayMs: 5 });
+
+  controller.pointerEnter();
+  controller.nearChanged(true);
+  await wait(8);
+  assert.equal(controller.getState(), "open");
+
+  assert.equal(await controller.beginDrag(), true);
+  assert.equal(controller.getState(), "dragging");
+
+  controller.endDrag({ reopen: false, cursorOnBall: false });
+  assert.equal(controller.getState(), "collapsed");
+  assert.equal(controller.getSnapshot().pointerInside, false);
+  assert.equal(controller.getSnapshot().near, false);
+  assert.equal(controller.getSnapshot().suppressOpen, true);
+
+  // A subsequent near=true while cursor is just outside the ball must not mis-pop.
+  controller.nearChanged(true);
+  await wait(10);
+  assert.equal(controller.getState(), "collapsed");
+
+  // Leaving the near ring clears suppression so the next approach opens normally.
+  controller.nearChanged(false);
+  assert.equal(controller.getSnapshot().suppressOpen, false);
+  controller.nearChanged(true);
+  await wait(10);
+  assert.equal(controller.getState(), "open");
+
+  // Direct pointerEnter also recovers immediately after an off-ball release.
+  assert.equal(await controller.beginDrag(), true);
+  controller.endDrag({ reopen: false, cursorOnBall: false });
+  assert.equal(controller.getState(), "collapsed");
+  controller.pointerEnter();
+  await wait(10);
+  assert.equal(controller.getState(), "open");
+  controller.dispose();
+});
+
+test("F18: nearChanged(false) cancels pending post-drag hover open when pointer leaves before delay", async () => {
+  const controller = createFloatingBallHoverController({ openDelayMs: 20, closeDelayMs: 5 });
+  assert.equal(await controller.beginDrag(), true);
+  controller.endDrag({ reopen: true, cursorOnBall: true });
+  assert.equal(controller.getState(), "hover-pending");
+
+  controller.nearChanged(false);
+  assert.equal(controller.getState(), "collapsed");
+  assert.equal(controller.getSnapshot().hasOpenTimer, false);
+  await wait(30);
+  assert.equal(controller.getState(), "collapsed");
+  controller.dispose();
+});

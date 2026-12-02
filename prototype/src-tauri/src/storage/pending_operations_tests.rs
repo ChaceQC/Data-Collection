@@ -156,16 +156,17 @@ fn persistence_failures_leave_recoverable_state_at_each_delete_window() {
 #[test]
 fn recovery_skips_live_operations_and_reset_clears_both_files_even_after_cleanup_failure() {
     let f = Fixture::new();
+    let content = Default::default();
     f.prepare();
     let guard = f.state.begin_file_action(&f.entry.id).unwrap();
     assert!(!f.state.reconcile_pending_operations().unwrap());
     assert!(matches!(
-        f.state.reset_index_recovery(),
+        f.state.reset_index_recovery(&content),
         Err(StorageError::FileBusy)
     ));
     drop(guard);
     f.block_pending();
-    assert!(f.state.reset_index_recovery().is_err());
+    assert!(f.state.reset_index_recovery(&content).is_err());
     assert!(f.state.snapshot().unwrap().entries.is_empty());
     assert_eq!(
         f.state
@@ -180,7 +181,11 @@ fn recovery_skips_live_operations_and_reset_clears_both_files_even_after_cleanup
     assert!(state.recovery_status().unwrap().is_none());
     assert!(!f.pending().exists());
     assert!(Path::new(&f.entry.path).exists());
-    assert!(state.reset_index_recovery().unwrap().recovery.is_none());
+    assert!(state
+        .reset_index_recovery(&content)
+        .unwrap()
+        .recovery
+        .is_none());
 }
 
 #[test]
@@ -216,6 +221,6 @@ fn legacy_log_is_backed_up_and_kept_for_explicit_verification() {
         })
         .unwrap();
     assert_eq!(fs::read(backup.path()).unwrap(), bytes);
-    state.reset_index_recovery().unwrap();
+    state.reset_index_recovery(&Default::default()).unwrap();
     assert!(f.restart().recovery_status().unwrap().is_none());
 }

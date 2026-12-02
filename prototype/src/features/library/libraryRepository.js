@@ -1,6 +1,8 @@
 import {
   invokeCommand,
   makeDirectoryTarget,
+  makeUndoLastArgs,
+  parseBatchCancelResult,
   parseDirectoryEntries,
   parseBatchMutationResult,
   parseContentIndexRebuildResult,
@@ -118,10 +120,10 @@ export const libraryRepository = Object.freeze({
     return invokeCommand("batch_set_group", { operationId, fileIds, groupId }, parseBatchMutationResult);
   },
   cancelBatchOperation(operationId) {
-    return invokeCommand("cancel_batch_operation", { operationId });
+    return invokeCommand("cancel_batch_operation", { operationId }, parseBatchCancelResult);
   },
-  undoLast() {
-    return invokeCommand("undo_last", undefined, parseMutationResult);
+  undoLast(expectedRevision) {
+    return invokeCommand("undo_last", makeUndoLastArgs(expectedRevision), parseMutationResult);
   },
 });
 

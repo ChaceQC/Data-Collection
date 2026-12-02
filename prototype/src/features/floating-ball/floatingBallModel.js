@@ -254,6 +254,40 @@ export function dipToPhysicalSize(size, scaleFactor) {
   };
 }
 
+export async function openMainWindowFromFloating({
+  isTauriRuntime,
+  showMainWindow,
+  isPinned = false,
+  explicitClose,
+  showFeedback,
+  formatError = (_error, fallback) => fallback,
+}) {
+  if (!isTauriRuntime) {
+    showFeedback?.("浏览器演示仅展示文件库，未打开主窗口", "partial-error");
+    return false;
+  }
+  try {
+    await showMainWindow();
+  } catch (error) {
+    showFeedback?.(formatError(error, "主窗口无法打开，请重试"), "error");
+    return false;
+  }
+  const pinned = typeof isPinned === "function" ? Boolean(isPinned()) : Boolean(isPinned);
+  if (!pinned) {
+    let closed = false;
+    try {
+      closed = Boolean(await explicitClose?.());
+    } catch {
+      closed = false;
+    }
+    if (!closed) {
+      showFeedback?.("主窗口已打开，但悬浮球无法收起，请重试", "partial-error");
+      return false;
+    }
+  }
+  return true;
+}
+
 function distanceToRect(cursor, bounds) {
   const horizontal = Math.max(bounds.left - cursor.x, 0, cursor.x - bounds.right);
   const vertical = Math.max(bounds.top - cursor.y, 0, cursor.y - bounds.bottom);

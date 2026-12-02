@@ -29,6 +29,7 @@ export function OperationCenter({ records = [], files = [], loading = false, war
   const containerRef = useRef(null);
   const triggerRef = useRef(null);
   const activeCount = records.filter((record) => record.status === "in-progress").length;
+  const finishedCount = records.length - activeCount;
 
   useEffect(() => {
     if (!open) return undefined;
@@ -80,7 +81,14 @@ export function OperationCenter({ records = [], files = [], loading = false, war
               <strong>操作记录</strong>
               <span>{loading ? "正在读取历史" : `${records.length} 条记录`}</span>
             </div>
-            <button type="button" className="icon-button" aria-label="清除操作历史" title="清除操作历史" disabled={!records.length || loading} onClick={() => void onClear?.()}>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="清除操作历史"
+              title={activeCount > 0 && !finishedCount ? "进行中的操作无法清除" : "清除已完结的操作历史"}
+              disabled={!finishedCount || loading}
+              onClick={() => void onClear?.()}
+            >
               <TrashSimple size={16} weight="regular" aria-hidden="true" />
             </button>
           </header>

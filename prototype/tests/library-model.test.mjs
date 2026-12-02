@@ -2,9 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildMetadataSearchQuery,
+  DIRECTORY_SORT_OPTIONS,
   filterEntries,
   clearSelectionOnContextChange,
   countEntriesInGroup,
+  getEffectiveLibraryFilters,
+  getEffectiveLibrarySort,
   getFileKind,
   getDuplicateNameIds,
   getEntryLocation,
@@ -14,6 +17,7 @@ import {
   getParentSummary,
   getRecentEntries,
   getRecentOpenedEntries,
+  getRefreshScrollRestoreAction,
   getNavigationCount,
   getSelectedIdsInEntries,
   getSelectionRangeIds,
@@ -229,4 +233,99 @@ test("selects a continuous range inside the current list context, including acro
   );
   assert.deepEqual(getSelectionRangeIds(visibleEntries, "missing", "file-4"), ["file-4"]);
   assert.deepEqual(getSelectionRangeIds(visibleEntries, "file-4", "missing"), []);
+});
+
+test("effective library filters ignore main-library group, tag, and folder type filters inside directory view", () => {
+  const mainFilters = { type: "文件夹", tags: ["重点"], groupIds: ["group-a"] };
+  assert.deepEqual(getEffectiveLibraryFilters(mainFilters, null, null), {
+    type: "文件夹",
+    tags: ["重点"],
+    groupIds: ["group-a"],
+  });
+  const dirView = { trail: [{ id: "folder-1" }], entries: [] };
+  assert.deepEqual(getEffectiveLibraryFilters(mainFilters, dirView, null), {
+    type: "",
+    tags: [],
+    groupIds: [],
+  });
+  assert.deepEqual(getEffectiveLibraryFilters({ type: "Markdown", tags: ["重点"], groupIds: ["group-a"] }, dirView, null), {
+    type: "Markdown",
+    tags: [],
+    groupIds: [],
+  });
+  assert.deepEqual(getEffectiveLibraryFilters({ type: "Markdown", tags: ["重点"], groupIds: ["group-a"] }, dirView, ""), {
+    type: "",
+    tags: [],
+    groupIds: [],
+  });
+  assert.deepEqual(getEffectiveLibraryFilters(mainFilters, dirView, "文件夹"), {
+    type: "文件夹",
+    tags: [],
+    groupIds: [],
+  });
+});
+
+test("refresh scroll restore waits for active desktop metadata search revision and discards stale or failed states", () => {
+  const pending = { scrollContextKey: "ctx-1", scrollTop: 320 };
+  assert.equal(getRefreshScrollRestoreAction({ pending: null, scrollContextKey: "ctx-1" }), "none");
+  assert.equal(getRefreshScrollRestoreAction({ pending, scrollContextKey: "ctx-2" }), "discard");
+  assert.equal(getRefreshScrollRestoreAction({ pending, scrollContextKey: "ctx-1", refreshing: true }), "wait");
+  assert.equal(getRefreshScrollRestoreAction({
+    pending,
+    scrollContextKey: "ctx-1",
+    refreshing: false,
+    isDesktopMetadataSearch: true,
+    metadataSearchLoading: false,
+    hasActiveMetadataSearchResult: false,
+    visibleCount: 0,
+  }), "wait");
+  assert.equal(getRefreshScrollRestoreAction({
+    pending,
+    scrollContextKey: "ctx-1",
+    refreshing: false,
+    isDesktopMetadataSearch: true,
+    metadataSearchLoading: true,
+    hasActiveMetadataSearchResult: true,
+    visibleCount: 0,
+  }), "wait");
+  assert.equal(getRefreshScrollRestoreAction({
+    pending,
+    scrollContextKey: "ctx-1",
+    refreshing: false,
+    isDesktopMetadataSearch: true,
+    metadataSearchLoading: false,
+    hasActiveMetadataSearchResult: true,
+    metadataSearchError: "搜索失败",
+    visibleCount: 0,
+  }), "discard");
+  assert.equal(getRefreshScrollRestoreAction({
+    pending,
+    scrollContextKey: "ctx-1",
+    refreshing: false,
+    isDesktopMetadataSearch: true,
+    metadataSearchLoading: false,
+    hasActiveMetadataSearchResult: true,
+    visibleCount: 0,
+    hasScrollContainer: false,
+  }), "discard");
+  assert.equal(getRefreshScrollRestoreAction({
+    pending,
+    scrollContextKey: "ctx-1",
+    refreshing: false,
+    isDesktopMetadataSearch: true,
+    metadataSearchLoading: false,
+    hasActiveMetadataSearchResult: true,
+    visibleCount: 5,
+    hasScrollContainer: true,
+  }), "restore");
+});
+
+test("effective library sort maps addedAt to name asc inside directory view and keeps other sorts intact", () => {
+  assert.deepEqual(DIRECTORY_SORT_OPTIONS.map((option) => option.key), ["modifiedAt", "name", "size"]);
+  assert.deepEqual(getEffectiveLibrarySort({ key: "addedAt", direction: "desc" }, false), { key: "addedAt", direction: "desc" });
+  assert.deepEqual(getEffectiveLibrarySort({ key: "addedAt", direction: "desc" }, true), { key: "name", direction: "asc" });
+  assert.deepEqual(getEffectiveLibrarySort({ key: "addedAt", direction: "asc" }, true), { key: "name", direction: "asc" });
+  assert.deepEqual(getEffectiveLibrarySort({ key: "name", direction: "desc" }, true), { key: "name", direction: "desc" });
+  assert.deepEqual(getEffectiveLibrarySort({ key: "size", direction: "asc" }, true), { key: "size", direction: "asc" });
+  assert.deepEqual(getEffectiveLibrarySort({ key: "modifiedAt", direction: "desc" }, true), { key: "modifiedAt", direction: "desc" });
 });

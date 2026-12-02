@@ -11,7 +11,7 @@ export type IpcCommand =
   | "batch_remove_index_entries" | "batch_update_tags" | "batch_set_group" | "cancel_batch_operation" | "undo_last"
   | "load_operation_history" | "save_operation_record" | "clear_operation_history"
   | "load_settings" | "update_settings"
-  | "floating_window_status" | "retry_floating_ball" | "tray_status" | "get_floating_recent" | "get_floating_files"
+  | "floating_window_status" | "retry_floating_ball" | "start_floating_drag" | "set_floating_window_bounds" | "tray_status" | "get_floating_recent" | "get_floating_files"
   | "record_floating_paths" | "open_main_from_floating" | "load_floating_placement"
   | "save_floating_placement" | "set_floating_window_visible" | "show_main_window" | "exit_app"
   | "can_preview" | "load_preview" | "dispose_preview" | "cancel_preview_task" | "record_preview_outcome";
@@ -108,6 +108,39 @@ export interface FloatingOpenEvent {
   fileId: string;
   action: FloatingOpenAction;
 }
+
+export interface FloatingWorkAreaPayload {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FloatingDragHandoff {
+  grabOffsetX: number;
+  grabOffsetY: number;
+  deltaX: number;
+  deltaY: number;
+  released: boolean;
+}
+
+export interface FloatingDragArgs {
+  handoff: FloatingDragHandoff;
+}
+
+export function makeFloatingDragArgs(handoff?: FloatingDragHandoff): FloatingDragArgs | undefined;
+
+export interface FloatingDragResult {
+  moved: boolean;
+  cursorOnBall: boolean;
+  x: number;
+  y: number;
+  scaleFactor: number;
+  monitorKey: string;
+  workArea: FloatingWorkAreaPayload;
+}
+
+export function parseFloatingDragResult(value: unknown, command?: string): FloatingDragResult;
 
 export interface ExternalOpenResult {
   name: string;
@@ -276,6 +309,12 @@ export interface BatchMutationResult {
   cancelled: boolean;
   timedOut: boolean;
 }
+
+export interface BatchCancelResult {
+  requested: boolean;
+}
+
+export function parseBatchCancelResult(value: unknown, command?: string): BatchCancelResult;
 
 export type OperationStatus = "in-progress" | "success" | "partial-success" | "failed" | "cancelled" | "timed-out";
 

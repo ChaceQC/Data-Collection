@@ -18,6 +18,10 @@ export const SORT_OPTIONS = Object.freeze([
   { key: "size", label: "大小" },
 ]);
 
+export const DIRECTORY_SORT_OPTIONS = Object.freeze(
+  SORT_OPTIONS.filter((option) => option.key !== "addedAt"),
+);
+
 export const DEFAULT_SORT = Object.freeze({ key: "addedAt", direction: "desc" });
 export const RECENT_ENTRY_LIMIT = 50;
 export const RECENT_OPENED_ENTRY_LIMIT = 50;
@@ -80,6 +84,69 @@ export function validateSearchQuery(value, useRegex = false, { validateRegex = t
     }
   }
   return { valid: true, query, message: "" };
+}
+
+export function getEffectiveLibrarySort(sort = DEFAULT_SORT, directoryView = false) {
+  const key = typeof sort?.key === "string" ? sort.key : DEFAULT_SORT.key;
+  const direction = sort?.direction === "asc" ? "asc" : "desc";
+  if (directoryView && key === "addedAt") {
+    return { key: "name", direction: "asc" };
+  }
+  return { key, direction };
+}
+
+export function getEffectiveLibraryFilters(filters, directoryView, directoryTypeOverride = null) {
+  const baseType = typeof filters?.type === "string" ? filters.type : "";
+  const baseTags = Array.isArray(filters?.tags) ? filters.tags : [];
+  const baseGroupIds = Array.isArray(filters?.groupIds) ? filters.groupIds : [];
+  if (!directoryView) {
+    return {
+      type: baseType,
+      tags: baseTags,
+      groupIds: baseGroupIds,
+    };
+  }
+  let type = "";
+  if (directoryTypeOverride !== null && directoryTypeOverride !== undefined) {
+    type = typeof directoryTypeOverride === "string" ? directoryTypeOverride : "";
+  } else if (normalizeSearchQuery(baseType) !== "文件夹") {
+    type = baseType;
+  }
+  return {
+    type,
+    tags: [],
+    groupIds: [],
+  };
+}
+
+export function getRefreshScrollRestoreAction({
+  pending = null,
+  scrollContextKey = "",
+  refreshing = false,
+  indexReady = true,
+  directoryLoading = false,
+  directoryError = false,
+  isDesktopMetadataSearch = false,
+  metadataSearchLoading = false,
+  hasActiveMetadataSearchResult = false,
+  metadataSearchError = "",
+  contentSearchLoading = false,
+  contentSearchError = "",
+  visibleCount = 0,
+  hasScrollContainer = true,
+} = {}) {
+  if (!pending) return "none";
+  if (pending.scrollContextKey !== scrollContextKey) return "discard";
+  if (refreshing || !indexReady || directoryLoading) return "wait";
+  if (directoryError) return "discard";
+  if (isDesktopMetadataSearch) {
+    if (metadataSearchError) return "discard";
+    if (metadataSearchLoading || !hasActiveMetadataSearchResult) return "wait";
+  }
+  if (contentSearchError) return "discard";
+  if (contentSearchLoading) return "wait";
+  if (visibleCount > 0 && hasScrollContainer) return "restore";
+  return "discard";
 }
 
 export function buildMetadataSearchQuery({

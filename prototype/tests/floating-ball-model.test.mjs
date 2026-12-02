@@ -17,8 +17,11 @@ import {
   mergePendingPaths,
   monitorToWorkArea,
   normalizeFloatingPathKey,
+  openMainWindowFromFloating,
   physicalToDipPosition,
 } from "../src/features/floating-ball/floatingBallModel.js";
+import { createFloatingBallHoverController } from "../src/features/floating-ball/floatingBallHoverController.js";
+import { getOperationError } from "../src/lib/ipcContracts.js";
 
 const workArea = { x: 0, y: 0, width: 1200, height: 800 };
 
@@ -256,3 +259,132 @@ function assertRectWithin(rect, area) {
   assert.ok(rect.x + rect.width <= area.x + area.width + 0.0001);
   assert.ok(rect.y + rect.height <= area.y + area.height + 0.0001);
 }
+
+test("F17: opens main window before collapsing unpinned floating panel and keeps panel open on failure", async () => {
+  // 1. 打开主窗口失败时，不收起面板，保留错误提示。
+  const failEvents = [];
+  const failFeedback = [];
+  const failController = createFloatingBallHoverController({
+    openDelayMs: 1,
+    closeDelayMs: 5,
+    onClose: async () => {
+      failEvents.push("close");
+      return true;
+    },
+  });
+  await failController.openNow();
+  assert.equal(failController.getState(), "open");
+
+  const failOpened = await openMainWindowFromFloating({
+    isTauriRuntime: true,
+    showMainWindow: async () => {
+      failEvents.push("showMainWindow");
+      throw new Error("show_main_window not allowed");
+    },
+    isPinned: false,
+    explicitClose: () => failController.explicitClose(),
+    showFeedback: (message, status) => failFeedback.push({ message, status }),
+    formatError: getOperationError,
+  });
+  assert.equal(failOpened, false);
+  assert.deepEqual(failEvents, ["showMainWindow"]);
+  assert.equal(failController.getState(), "open");
+  assert.deepEqual(failFeedback, [{ message: "show_main_window not allowed", status: "error" }]);
+  failController.dispose();
+
+  // 2. 打开主窗口成功后，先返回成功再收起未固定的面板。
+  const successEvents = [];
+  const successFeedback = [];
+  const successController = createFloatingBallHoverController({
+    openDelayMs: 1,
+    closeDelayMs: 5,
+    onClose: async () => {
+      successEvents.push("close");
+      return true;
+    },
+  });
+  await successController.openNow();
+  const successOpened = await openMainWindowFromFloating({
+    isTauriRuntime: true,
+    showMainWindow: async () => {
+      successEvents.push("showMainWindow");
+    },
+    isPinned: false,
+    explicitClose: () => successController.explicitClose(),
+    showFeedback: (message, status) => successFeedback.push({ message, status }),
+    formatError: getOperationError,
+  });
+  assert.equal(successOpened, true);
+  assert.deepEqual(successEvents, ["showMainWindow", "close"]);
+  assert.equal(successController.getState(), "collapsed");
+  assert.deepEqual(successFeedback, []);
+  successController.dispose();
+
+  // 3. 面板已固定（含打开主窗口期间切换为固定）时，成功后不收起面板。
+  let pinnedNow = false;
+  const pinnedEvents = [];
+  const pinnedController = createFloatingBallHoverController({
+    openDelayMs: 1,
+    closeDelayMs: 5,
+    onClose: async () => {
+      pinnedEvents.push("close");
+      return true;
+    },
+  });
+  await pinnedController.openNow();
+  const pinnedOpened = await openMainWindowFromFloating({
+    isTauriRuntime: true,
+    showMainWindow: async () => {
+      pinnedEvents.push("showMainWindow");
+      pinnedNow = true;
+    },
+    isPinned: () => pinnedNow,
+    explicitClose: () => pinnedController.explicitClose(),
+    showFeedback: () => {
+      throw new Error("unexpected feedback");
+    },
+    formatError: getOperationError,
+  });
+  assert.equal(pinnedOpened, true);
+  assert.deepEqual(pinnedEvents, ["showMainWindow"]);
+  assert.equal(pinnedController.getState(), "open");
+  pinnedController.dispose();
+
+  // 4. 主窗口已打开但收起失败时，给出部分成功提示并保持面板可用。
+  const partialFeedback = [];
+  const partialController = createFloatingBallHoverController({
+    openDelayMs: 1,
+    closeDelayMs: 5,
+    onClose: async () => false,
+  });
+  await partialController.openNow();
+  const partialOpened = await openMainWindowFromFloating({
+    isTauriRuntime: true,
+    showMainWindow: async () => {},
+    isPinned: false,
+    explicitClose: () => partialController.explicitClose(),
+    showFeedback: (message, status) => partialFeedback.push({ message, status }),
+    formatError: getOperationError,
+  });
+  assert.equal(partialOpened, false);
+  assert.equal(partialController.getState(), "open");
+  assert.deepEqual(partialFeedback, [{ message: "主窗口已打开，但悬浮球无法收起，请重试", status: "partial-error" }]);
+  partialController.dispose();
+
+  // 5. 浏览器演示模式下不调用主窗口接口，也不收起面板。
+  const demoFeedback = [];
+  let demoShowCalled = false;
+  let demoCloseCalled = false;
+  const demoOpened = await openMainWindowFromFloating({
+    isTauriRuntime: false,
+    showMainWindow: async () => { demoShowCalled = true; },
+    isPinned: false,
+    explicitClose: async () => { demoCloseCalled = true; return true; },
+    showFeedback: (message, status) => demoFeedback.push({ message, status }),
+    formatError: getOperationError,
+  });
+  assert.equal(demoOpened, false);
+  assert.equal(demoShowCalled, false);
+  assert.equal(demoCloseCalled, false);
+  assert.deepEqual(demoFeedback, [{ message: "浏览器演示仅展示文件库，未打开主窗口", status: "partial-error" }]);
+});

@@ -21,20 +21,26 @@ const MODIFIED_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   minute: "2-digit",
 });
 
-export function LibraryFilterMenu({ files, groups, filters, onChange, onManageGroups }) {
+export function LibraryFilterMenu({ files, groups, filters, directory = false, onChange, onManageGroups }) {
   const menuRef = useRef(null);
   const triggerRef = useRef(null);
-  const types = [...new Set((files || []).map(getDisplayType).filter(Boolean))].sort((left, right) => left.localeCompare(right, "zh-CN"));
+  const types = [...new Set([
+    ...(files || []).map(getDisplayType).filter(Boolean),
+    ...(filters?.type ? [filters.type] : []),
+  ])].sort((left, right) => left.localeCompare(right, "zh-CN"));
   const tags = [...new Set((files || []).flatMap((file) => Array.isArray(file.tags) ? file.tags : []))].sort((left, right) => left.localeCompare(right, "zh-CN"));
-  const count = Number(Boolean(filters.type)) + filters.tags.length + filters.groupIds.length;
+  const count = Number(Boolean(filters.type)) + (directory ? 0 : filters.tags.length + filters.groupIds.length);
 
   function closeMenu(restoreFocus = false) {
     if (!menuRef.current?.open) return;
     menuRef.current.open = false;
-    if (restoreFocus) window.requestAnimationFrame(() => triggerRef.current?.focus());
+    if (restoreFocus && typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => triggerRef.current?.focus());
+    }
   }
 
   useEffect(() => {
+    if (typeof document === "undefined") return undefined;
     function closeOnOutsidePointer(event) {
       if (!menuRef.current?.contains(event.target)) closeMenu();
     }
@@ -61,13 +67,28 @@ export function LibraryFilterMenu({ files, groups, filters, onChange, onManageGr
   return (
     <details ref={menuRef} className="library-filter-menu">
       <summary ref={triggerRef} className="filter-menu-trigger"><Funnel size={16} weight="regular" aria-hidden="true" /><span>筛选</span>{count > 0 && <strong>{count}</strong>}</summary>
-      <div className="filter-menu-content" role="group" aria-label="组合筛选">
-        <label className="filter-type-control"><span>类型</span><select value={filters.type} onChange={(event) => onChange({ ...filters, type: event.target.value })}><option value="">全部类型</option>{types.map((type) => <option value={type} key={type}>{type}</option>)}</select></label>
-        <FilterCheckboxes legend="分组" values={groups.map((group) => ({ value: group.id, label: group.name }))} selected={filters.groupIds} onToggle={(value) => toggle("groupIds", value)} emptyLabel="还没有分组" />
-        <FilterCheckboxes legend="标签" values={tags.map((tag) => ({ value: tag, label: tag }))} selected={filters.tags} onToggle={(value) => toggle("tags", value)} emptyLabel="还没有标签" />
+      <div className="filter-menu-content" role="group" aria-label={directory ? "目录筛选" : "组合筛选"}>
+        <label className="filter-type-control">
+          <span>类型</span>
+          <select
+            value={filters.type}
+            onChange={(event) => onChange(directory
+              ? { type: event.target.value, tags: [], groupIds: [] }
+              : { ...filters, type: event.target.value })}
+          >
+            <option value="">全部类型</option>
+            {types.map((type) => <option value={type} key={type}>{type}</option>)}
+          </select>
+        </label>
+        {!directory && (
+          <FilterCheckboxes legend="分组" values={groups.map((group) => ({ value: group.id, label: group.name }))} selected={filters.groupIds} onToggle={(value) => toggle("groupIds", value)} emptyLabel="还没有分组" />
+        )}
+        {!directory && (
+          <FilterCheckboxes legend="标签" values={tags.map((tag) => ({ value: tag, label: tag }))} selected={filters.tags} onToggle={(value) => toggle("tags", value)} emptyLabel="还没有标签" />
+        )}
         <div className="filter-menu-actions">
           <button type="button" className="text-button" disabled={!count} onClick={() => onChange({ type: "", tags: [], groupIds: [] })}>清除筛选</button>
-          <button type="button" className="text-button" onClick={() => { closeMenu(); onManageGroups?.(); }}>管理分组</button>
+          {!directory && <button type="button" className="text-button" onClick={() => { closeMenu(); onManageGroups?.(); }}>管理分组</button>}
         </div>
       </div>
     </details>
@@ -209,7 +230,9 @@ export function getEmptyTitle({ activeNav, directoryView, searchQuery, filters }
 
 export function getEmptyDescription({ activeNav, directoryView, searchQuery, filters }) {
   if (searchQuery) return "可以清空搜索，或导入新的资料。";
-  if (filters.type || filters.tags.length || filters.groupIds.length) return "清除筛选，或调整类型、标签和分组。";
+  if (filters.type || filters.tags.length || filters.groupIds.length) {
+    return directoryView ? "清除当前类型筛选，或返回上一级继续浏览。" : "清除筛选，或调整类型、标签和分组。";
+  }
   if (directoryView) return "返回上一级，或选择其他文件夹继续浏览。";
   if (activeNav === "favorites") return "在资料行操作中添加收藏。";
   if (activeNav === "invalid") return "失效记录会在原路径不可用时显示。";

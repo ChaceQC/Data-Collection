@@ -19,14 +19,16 @@ impl ContentIndexState {
         &self,
         source_revision: u64,
         entries: Vec<filesystem::IndexEntry>,
+        trigger: ContentSyncTrigger,
     ) -> bool {
         let Ok(mut queue) = self.sync_queue.lock() else {
             return false;
         };
-        if queue
-            .latest_revision
-            .is_some_and(|latest| source_revision <= latest)
-        {
+        if queue.latest_revision.is_some_and(|latest| {
+            source_revision < latest
+                || (source_revision == latest
+                    && !matches!(trigger, ContentSyncTrigger::ManualRefresh))
+        }) {
             return false;
         }
         queue.latest_revision = Some(source_revision);

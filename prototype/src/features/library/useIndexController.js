@@ -16,7 +16,7 @@ export function useIndexController({
   showToast,
   operationReporter,
 }) {
-  const [files, setFiles] = useState(isTauriRuntime ? [] : initialFiles);
+  const [files, setFilesState] = useState(isTauriRuntime ? [] : initialFiles);
   const [groups, setGroups] = useState([]);
   const [undoStatus, setUndoStatus] = useState(null);
   const [indexReady, setIndexReady] = useState(!isTauriRuntime);
@@ -28,6 +28,7 @@ export function useIndexController({
   const [diagnosticExporting, setDiagnosticExporting] = useState(false);
   const [latestRevision, setLatestRevision] = useState(0);
   const latestRevisionRef = useRef(0);
+  const latestFilesRef = useRef(isTauriRuntime ? [] : initialFiles);
   const reloadPromiseRef = useRef(null);
   const requestedRevisionRef = useRef(0);
   const syncAbortRef = useRef(null);
@@ -35,9 +36,20 @@ export function useIndexController({
   const directoryViewRef = useRef(directoryView);
   const showToastRef = useRef(showToast);
 
+  if (!isTauriRuntime) latestFilesRef.current = files;
   directoryViewRef.current = directoryView;
   refreshDirectoryRef.current = refreshDirectory;
   showToastRef.current = showToast;
+
+  const setFiles = useCallback((value) => {
+    setFilesState((current) => {
+      const next = typeof value === "function" ? value(current) : value;
+      latestFilesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const getLatestFiles = useCallback(() => latestFilesRef.current, []);
 
   const applyIndexSnapshot = useCallback((snapshot) => {
     const loadedFiles = snapshot?.entries || [];
@@ -46,6 +58,7 @@ export function useIndexController({
       : latestRevisionRef.current;
     if (getIndexSnapshotDecision(latestRevisionRef.current, revision) === "stale") return false;
     latestRevisionRef.current = revision;
+    latestFilesRef.current = loadedFiles;
     setLatestRevision(revision);
     setFiles(loadedFiles);
     setGroups(Array.isArray(snapshot?.groups) ? snapshot.groups : []);
@@ -213,6 +226,7 @@ export function useIndexController({
     diagnosticExporting,
     exportIndexDiagnostic,
     files,
+    getLatestFiles,
     groups,
     indexReady,
     indexRecovery,

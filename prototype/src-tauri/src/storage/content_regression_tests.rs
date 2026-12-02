@@ -1,7 +1,8 @@
 use super::tests::{entry, unique_path};
 use super::*;
 use crate::storage::content_limits::{MAX_CONTENT_CHARS, MAX_CONTENT_UTF8_BYTES};
-use std::time::Instant;
+use crate::storage::{merge_index_entries, AppState, IndexMergeMode};
+use std::time::{Duration, Instant};
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -20,6 +21,62 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn index_recovery_advances_past_persisted_content_revision_and_reindexes_imports() {
+    let fixture = Fixture::new();
+    let index_path = fixture.0.join("index.json");
+    let source = fixture.0.join("restored.txt");
+    fs::write(&source, "可重新搜索的正文").unwrap();
+    fixture
+        .state()
+        .sync_entries(&[entry("before-recovery", &source)], 100)
+        .unwrap();
+    fs::write(&index_path, b"not-json").unwrap();
+
+    let index = AppState::default();
+    index.initialize(index_path.clone()).unwrap();
+    let before = index.snapshot().unwrap();
+    assert_eq!(before.revision, 0);
+    assert!(before.recovery.unwrap().index_blocked);
+    let content = fixture.state();
+    let status = content.status().unwrap();
+    assert_eq!(status.source_revision, 100);
+    assert_eq!(status.indexed_count, 1);
+    assert!(matches!(
+        content.sync_entries(&before.entries, before.revision),
+        Err(ContentIndexError::Stale)
+    ));
+
+    let recovered = index.reset_index_recovery(&content).unwrap();
+    assert_eq!(recovered.revision, 101);
+    let reopened = AppState::default();
+    reopened.initialize(index_path).unwrap();
+    assert_eq!(reopened.snapshot().unwrap(), recovered);
+    content
+        .sync_entries(&recovered.entries, recovered.revision)
+        .unwrap();
+    assert!(content
+        .search_snapshot("正文", false)
+        .unwrap()
+        .results
+        .is_empty());
+
+    let incoming = filesystem::index_selected_path(&source.to_string_lossy()).unwrap();
+    let imported = reopened
+        .update_entries_with(|entries| {
+            let stats = merge_index_entries(entries, vec![incoming], IndexMergeMode::RegularImport);
+            Ok((stats.accepted_count > 0, ()))
+        })
+        .unwrap();
+    assert_eq!(imported.revision, 102);
+    content
+        .sync_entries(&imported.entries, imported.revision)
+        .unwrap();
+    let results = content.search_snapshot("正文", false).unwrap().results;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].file_id, imported.entries[0].id);
 }
 
 #[test]
@@ -142,6 +199,67 @@ fn all_write_boundaries_preserve_the_last_readable_cache() {
 }
 
 #[test]
+fn manual_refresh_rechecks_same_second_text_at_the_same_revision() {
+    let fixture = Fixture::new();
+    let source = fixture.0.join("note.txt");
+    let second = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let write_at = |content: &str, millis| {
+        fs::write(&source, content).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(second + Duration::from_millis(millis))
+            .unwrap();
+    };
+    let state = fixture.state();
+    let sync_queued = || {
+        let (revision, entries, epoch) = state.take_pending_sync().unwrap();
+        let result = state
+            .sync_entries_with_stop(&entries, revision, epoch, &|| false)
+            .unwrap();
+        assert!(!state.finish_sync_worker());
+        result
+    };
+
+    write_at("旧词正文", 100);
+    let original = filesystem::index_selected_path(&source.to_string_lossy()).unwrap();
+    let revision = 7;
+    assert!(state.enqueue_sync(
+        revision,
+        vec![original.clone()],
+        ContentSyncTrigger::IndexRevision,
+    ));
+    assert_eq!(sync_queued().indexed_count, 1);
+
+    write_at("新词正文", 200);
+    let refreshed = filesystem::refresh_entry_snapshot(&original);
+    assert_eq!(refreshed, original);
+    assert!(!state.enqueue_sync(
+        revision,
+        vec![refreshed.clone()],
+        ContentSyncTrigger::IndexRevision,
+    ));
+    assert!(!state.enqueue_sync(
+        revision - 1,
+        vec![refreshed.clone()],
+        ContentSyncTrigger::ManualRefresh,
+    ));
+    assert!(state.take_pending_sync().is_none());
+
+    assert!(state.enqueue_sync(revision, vec![refreshed], ContentSyncTrigger::ManualRefresh));
+    assert_eq!(sync_queued().updated_count, 1);
+    let found = state.search_snapshot("新词", false).unwrap();
+    assert_eq!(found.status.source_revision, revision);
+    assert_eq!(found.results.len(), 1);
+    assert!(state
+        .search_snapshot("旧词", false)
+        .unwrap()
+        .results
+        .is_empty());
+}
+
+#[test]
 fn clear_rebuild_sync_order_cancel_and_failure_keep_coherent_snapshots() {
     let fixture = Fixture::new();
     let source = fixture.0.join("stable.txt");
@@ -173,8 +291,8 @@ fn clear_rebuild_sync_order_cancel_and_failure_keep_coherent_snapshots() {
             .cancelled
     );
     assert_eq!(state.status().unwrap().indexed_count, 0);
-    assert!(!state.enqueue_sync(5, entries.to_vec()));
-    assert!(state.enqueue_sync(6, entries.to_vec()));
+    assert!(!state.enqueue_sync(5, entries.to_vec(), ContentSyncTrigger::IndexRevision));
+    assert!(state.enqueue_sync(6, entries.to_vec(), ContentSyncTrigger::IndexRevision));
     let (revision, pending, epoch) = state.take_pending_sync().unwrap();
     state
         .sync_entries_with_stop(&pending, revision, epoch, &|| false)

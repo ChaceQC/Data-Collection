@@ -4,10 +4,14 @@ import test from "node:test";
 import * as XLSX from "xlsx";
 import { getPreviewDefinition } from "../src/features/preview/previewRegistry.js";
 import {
+  createPreviewNavigationAnchor,
   getAdjacentPreviewEntries,
   getPreviewActionCapabilities,
   getPreviewFailureActions,
   getPreviewStatusLabel,
+  isNavigablePreviewEntry,
+  resolveAdjacentPreviewEntries,
+  resolvePreviewNavigationState,
 } from "../src/features/preview/previewTypes.js";
 
 test("registers every planned preview extension", () => {
@@ -69,6 +73,60 @@ test("calculates adjacent preview entries from the supplied visible snapshot", (
     next: entries[2],
   });
   assert.deepEqual(getAdjacentPreviewEntries(entries, "unknown"), { previous: null, next: null });
+});
+
+test("resolves adjacent preview entries using a navigation anchor after the active entry leaves the visible list", () => {
+  const entries = [
+    { id: "folder-1", kind: "folder", invalid: false },
+    { id: "a", kind: "markdown", invalid: false },
+    { id: "invalid-1", kind: "text", invalid: true },
+    { id: "b", kind: "docx", invalid: false },
+    { id: "c", kind: "pdf", invalid: false },
+    { id: "d", kind: "xlsx", invalid: false },
+  ];
+  assert.equal(isNavigablePreviewEntry(entries[0]), false);
+  assert.equal(isNavigablePreviewEntry(entries[2]), false);
+  assert.equal(isNavigablePreviewEntry(entries[1]), true);
+
+  const anchor = createPreviewNavigationAnchor(entries, "b");
+  assert.deepEqual(anchor, {
+    entryId: "b",
+    precedingIds: ["a"],
+    followingIds: ["c", "d"],
+  });
+
+  const remaining = [entries[0], entries[1], entries[2], entries[4], entries[5]];
+  assert.deepEqual(resolveAdjacentPreviewEntries(remaining, "b", anchor), {
+    previous: entries[1],
+    next: entries[4],
+    inList: false,
+  });
+
+  // 紧邻的 c 也失效后，向后跳过 c 找到 d。
+  const remainingWithoutC = [entries[1], { ...entries[4], invalid: true }, entries[5]];
+  assert.deepEqual(resolveAdjacentPreviewEntries(remainingWithoutC, "b", anchor), {
+    previous: entries[1],
+    next: entries[5],
+    inList: false,
+  });
+
+  // 无匹配锚点时不回退到无关列表项。
+  assert.deepEqual(resolveAdjacentPreviewEntries(remaining, "b", null), {
+    previous: null,
+    next: null,
+    inList: false,
+  });
+
+  // 组合状态保留离开列表时的原锚点，并在重新入列时刷新锚点。
+  const initialState = resolvePreviewNavigationState(entries, "b", null);
+  assert.equal(initialState.adjacent.inList, true);
+  const detachedState = resolvePreviewNavigationState(remaining, "b", initialState.anchor);
+  assert.deepEqual(detachedState.anchor, anchor);
+  assert.deepEqual(detachedState.adjacent, {
+    previous: entries[1],
+    next: entries[4],
+    inList: false,
+  });
 });
 
 test("parses the safe workbook fixture without evaluating formulas", async () => {

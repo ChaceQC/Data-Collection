@@ -18,6 +18,7 @@
     "allow-set-favorite",
     "allow-reveal-indexed-file",
     "allow-open-main-from-floating",
+    "allow-show-main-window",
     "allow-load-floating-placement",
     "allow-save-floating-placement",
     "allow-start-floating-drag",

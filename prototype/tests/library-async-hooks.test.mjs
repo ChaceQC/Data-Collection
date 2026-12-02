@@ -3,7 +3,7 @@ import test from "node:test";
 import { createElement, useRef } from "react";
 import { act, create } from "react-test-renderer";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import { useLibraryNavigation } from "../src/features/library/useLibraryNavigation.js";
+import { createDirectoryError, useLibraryNavigation } from "../src/features/library/useLibraryNavigation.js";
 import { useIndexController } from "../src/features/library/useIndexController.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -177,4 +177,90 @@ test("sync bounds stale snapshots, coalesces target revisions, rejects contracts
   assert.equal(await sync, false);
   t.mock.timers.tick(60_000);
   assert.equal(calls, 1);
+});
+
+test("directory errors preserve backend reasons and only allow reposition for missing registered roots", async (t) => {
+  const registeredMissing = createDirectoryError(
+    { code: "directory-missing", message: "目录不存在，可能已被移动或删除" },
+    root,
+    [root],
+  );
+  assert.equal(registeredMissing.code, "directory-missing");
+  assert.equal(registeredMissing.message, "目录不存在，可能已被移动或删除");
+  assert.equal(registeredMissing.canReposition, true);
+  assert.equal(registeredMissing.retryable, false);
+
+  const registeredDenied = createDirectoryError(
+    { code: "directory-permission-denied", message: "没有访问该目录的权限" },
+    root,
+    [root],
+  );
+  assert.equal(registeredDenied.canReposition, false);
+  assert.equal(registeredDenied.retryable, true);
+
+  const subfolder = entry("sub", { kind: "folder", type: "文件夹", directoryId: root.id, relativePath: ["sub"] });
+  const unregisteredMissing = createDirectoryError(
+    { code: "directory-missing", message: "子目录不存在" },
+    subfolder,
+    [root, subfolder],
+  );
+  assert.equal(unregisteredMissing.canReposition, false);
+  assert.equal(unregisteredMissing.retryable, true);
+
+  const unregisteredInvalid = createDirectoryError(
+    { code: "directory-invalid", message: "子目录路径越界" },
+    subfolder,
+    [root, subfolder],
+  );
+  assert.equal(unregisteredInvalid.canReposition, false);
+  assert.equal(unregisteredInvalid.retryable, false);
+
+  let nextError = { code: "directory-permission-denied", message: "没有访问权限", retryable: false, state: "unchanged" };
+  const app = await mount(t, (command) => {
+    if (command === "load_file_index") return snapshot(1);
+    throw nextError;
+  });
+
+  await act(async () => { assert.equal(await app.value.navigation.openDirectory(root, [root]), false); });
+  assert.equal(app.value.navigation.directoryError.code, "directory-permission-denied");
+  assert.equal(app.value.navigation.directoryError.message, "没有访问权限");
+  assert.equal(app.value.navigation.directoryError.canReposition, false);
+  assert.equal(app.value.navigation.directoryError.retryable, true);
+  assert.equal(app.messages.at(-1), "没有访问权限");
+
+  nextError = { code: "directory-missing", message: "原目录已移走", retryable: false, state: "unchanged" };
+  await act(async () => { assert.equal(await app.value.navigation.openDirectory(root, [root]), false); });
+  assert.equal(app.value.navigation.directoryError.canReposition, true);
+  assert.equal(app.value.navigation.directoryError.retryable, false);
+  assert.equal(app.messages.at(-1), "原目录已移走");
+
+  await act(async () => { assert.equal(await app.value.navigation.openDirectory(subfolder, [root, subfolder]), false); });
+  assert.equal(app.value.navigation.directoryError.canReposition, false);
+  assert.equal(app.value.navigation.directoryError.retryable, true);
+
+  await act(async () => {
+    assert.equal(app.value.navigation.openFolder({ ...root, invalid: true }), false);
+  });
+  assert.equal(app.value.navigation.directoryError.code, "directory-missing");
+  assert.equal(app.value.navigation.directoryError.canReposition, true);
+  assert.equal(app.value.navigation.directoryError.retryable, false);
+});
+
+test("index controller exposes synchronously updated getLatestFiles after applyIndexSnapshot", async (t) => {
+  let revision = 1;
+  let currentEntries = [root];
+  const app = await mount(t, () => snapshot(revision, currentEntries));
+  assert.deepEqual(app.value.index.getLatestFiles().map((item) => item.id), ["root"]);
+
+  const movedRoot = { ...root, invalid: true, status: "路径失效" };
+  currentEntries = [movedRoot];
+  revision = 2;
+  let latestDuringReload = null;
+  await act(async () => {
+    const ok = await app.value.index.reloadIndexPreservingState(2, { restart: true });
+    assert.equal(ok, true);
+    latestDuringReload = app.value.index.getLatestFiles();
+  });
+  assert.equal(latestDuringReload[0].id, "root");
+  assert.equal(latestDuringReload[0].invalid, true);
 });

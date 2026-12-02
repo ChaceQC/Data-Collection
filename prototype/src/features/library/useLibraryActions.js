@@ -28,16 +28,24 @@ import {
 } from "./libraryControllerModel.js";
 import { getEntryLocation } from "./libraryModel.js";
 import {
+  getCommittedUndoRevision,
+  resolveUndoRequest,
+} from "../appInteractionModel.js";
+import {
   DEFAULT_RECURSIVE_IMPORT_POLICY,
   describeRecursiveImportPolicy,
   getRecursiveImportFolderName,
+  isRecursiveImportCancellable,
+  mergeRecursiveImportProgress,
   normalizeRecursiveImportPolicy,
+  resolveCancelOperationFeedback,
 } from "./recursiveImportModel.js";
 
 export function useLibraryActions({
   isTauriRuntime,
   navigationContext,
   files,
+  getLatestFiles,
   setFiles,
   settings,
   setActiveNav,
@@ -72,17 +80,22 @@ export function useLibraryActions({
   const [batchBusy, setBatchBusy] = useState(false);
   const [retryBatch, setRetryBatch] = useState(null);
   const [recursiveImportProgress, setRecursiveImportProgress] = useState(null);
+  const [importCancelState, setImportCancelState] = useState("idle");
   const [groupBusy, setGroupBusy] = useState(false);
   const folderInputRef = useRef(null);
   const fileInputRef = useRef(null);
-  const { openRepositionPicker } = useLibraryReposition({
-    files, navigationContext, isTauriRuntime, fileActions, reloadIndexPreservingState,
+  const { openRepositionPicker, repositioningId } = useLibraryReposition({
+    files, getLatestFiles, navigationContext, isTauriRuntime, fileActions,
+    refreshIndex: libraryRepository.refreshIndex, reloadIndexPreservingState,
     invalidateDirectoryRequest, setPreviewEntryId, setSelectedId, setDirectoryError, showToast,
   });
   const busyFileIdRef = useRef("");
   const batchBusyRef = useRef(false);
   const activeBatchOperationIdRef = useRef("");
+  const batchCancelOperationIdRef = useRef("");
   const activeImportOperationIdRef = useRef("");
+  const recursiveImportProgressRef = useRef(null);
+  const importCancelStateRef = useRef("idle");
   const retryImportRef = useRef(null);
   const groupBusyRef = useRef(false);
   const indexingRef = useRef(false);
@@ -115,6 +128,16 @@ export function useLibraryActions({
     };
   }, [isTauriRuntime]);
 
+  function updateRecursiveImportProgress(nextProgress) {
+    recursiveImportProgressRef.current = nextProgress;
+    setRecursiveImportProgress(nextProgress);
+  }
+
+  function updateImportCancelState(nextState) {
+    importCancelStateRef.current = nextState;
+    setImportCancelState(nextState);
+  }
+
   useEffect(() => {
     if (!isTauriRuntime) return undefined;
     let disposed = false;
@@ -123,7 +146,10 @@ export function useLibraryActions({
       .listen("recursive-import-progress", (event) => {
         const payload = safeParse(parseRecursiveImportProgress, event.payload, "recursive-import-progress");
         if (!payload || payload.operationId !== activeImportOperationIdRef.current) return;
-        setRecursiveImportProgress((current) => ({ ...current, ...payload }));
+        const next = mergeRecursiveImportProgress(recursiveImportProgressRef.current, payload);
+        if (next !== recursiveImportProgressRef.current) {
+          updateRecursiveImportProgress(next);
+        }
       })
       .then((stopListening) => {
         if (disposed) stopListening();
@@ -161,15 +187,23 @@ export function useLibraryActions({
     busyFileIdRef.current = file.id;
     setBusyFileId(file.id);
     try {
+      let undoRevision = null;
+      let synced = true;
       if (isTauriRuntime) {
         const result = await mutationActions.setFavorite(file.id, favorite);
         if (result.entry) setFiles((current) => current.map((item) => item.id === file.id ? result.entry : item));
+        undoRevision = getCommittedUndoRevision(result);
+        if (undoRevision !== null && reloadIndexPreservingState) {
+          synced = await reloadIndexPreservingState(undoRevision);
+        }
       } else {
         setFiles((current) => current.map((item) => item.id === file.id ? { ...item, favorite } : item));
       }
       setSelectedId(file.id);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1, request: { favorite } });
-      showToast(favorite ? "已加入收藏" : "已取消收藏");
+      if (synced) {
+        showToast(favorite ? "已加入收藏" : "已取消收藏", undoRevision !== null ? { undoRevision } : undefined);
+      }
     } catch (error) {
       operationReporter?.failOperation(operationId, "收藏状态更新失败，请重试");
       showActionError(error, "收藏状态更新失败，请重试");
@@ -222,9 +256,11 @@ export function useLibraryActions({
     setBusyFileId(fileId);
     await releasePreviewForAction(fileId);
     try {
+      let undoRevision = null;
       if (isTauriRuntime) {
         const result = await mutationActions.removeIndexEntry(fileId);
         if (!await reloadIndexPreservingState(result.revision)) throw new Error("记录已移除，但界面同步失败，请刷新核对");
+        undoRevision = getCommittedUndoRevision(result);
       } else {
         const updatedFiles = files.filter((item) => item.id !== fileId);
         setFiles(updatedFiles);
@@ -233,7 +269,7 @@ export function useLibraryActions({
       setDirectoryView(null);
       setPendingAction(null);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1 });
-      showToast("已从资料库移除，原文件未改变");
+      showToast("已从资料库移除，原文件未改变", undoRevision !== null ? { undoRevision } : undefined);
     } catch (error) {
       operationReporter?.failOperation(operationId, "移除记录失败，原文件未改变");
       showActionError(error, "移除记录失败，原文件未改变");
@@ -315,17 +351,19 @@ export function useLibraryActions({
     busyFileIdRef.current = fileId;
     setBusyFileId(fileId);
     try {
+      let undoRevision = null;
       if (isTauriRuntime) {
         const result = await mutationActions.setEntryTags(fileId, tags);
         if (result.entry) setFiles((current) => current.map((item) => item.id === fileId ? result.entry : item));
         if (!await reloadIndexPreservingState(result.revision)) throw new Error("资料已保存，但界面同步失败，请刷新");
+        undoRevision = getCommittedUndoRevision(result);
       } else {
         setFiles((current) => current.map((item) => item.id === fileId ? { ...item, tags } : item));
       }
       setSelectedId(fileId);
       setPendingAction(null);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1 });
-      showToast("标签已更新");
+      showToast("标签已更新", undoRevision !== null ? { undoRevision } : undefined);
     } catch (error) {
       operationReporter?.failOperation(operationId, "更新标签失败，请重试");
       showActionError(error, "更新标签失败，请重试");
@@ -343,17 +381,19 @@ export function useLibraryActions({
     busyFileIdRef.current = fileId;
     setBusyFileId(fileId);
     try {
+      let undoRevision = null;
       if (isTauriRuntime) {
         const result = await mutationActions.setEntryGroup(fileId, groupDraft || null);
         if (result.entry) setFiles((current) => current.map((item) => item.id === fileId ? result.entry : item));
         if (!await reloadIndexPreservingState(result.revision)) throw new Error("资料已保存，但界面同步失败，请刷新");
+        undoRevision = getCommittedUndoRevision(result);
       } else {
         setFiles((current) => current.map((item) => item.id === fileId ? { ...item, groupId: groupDraft || null } : item));
       }
       setSelectedId(fileId);
       setPendingAction(null);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1 });
-      showToast(groupDraft ? "资料已设置分组" : "资料已解除分组归属");
+      showToast(groupDraft ? "资料已设置分组" : "资料已解除分组归属", undoRevision !== null ? { undoRevision } : undefined);
     } catch (error) {
       operationReporter?.failOperation(operationId, "更新分组失败，请重试");
       showActionError(error, "更新分组失败，请重试");
@@ -532,12 +572,14 @@ export function useLibraryActions({
         timedOut: result.timedOut,
         request,
       });
-      showToast(`${successPrefix}：${details.join("，")}`);
+      const undoRevision = getCommittedUndoRevision(result);
+      showToast(`${successPrefix}：${details.join("，")}`, undoRevision !== null ? { undoRevision } : undefined);
     } catch (error) {
       operationReporter?.failOperation(operationId, fallback);
       showActionError(error, fallback);
     } finally {
       activeBatchOperationIdRef.current = "";
+      batchCancelOperationIdRef.current = "";
       batchBusyRef.current = false;
       setBatchBusy(false);
     }
@@ -608,23 +650,44 @@ export function useLibraryActions({
 
   async function handleCancelBatch() {
     const operationId = activeBatchOperationIdRef.current;
-    if (!isTauriRuntime || !operationId) return;
+    if (!isTauriRuntime || !operationId || batchCancelOperationIdRef.current === operationId) return;
+    batchCancelOperationIdRef.current = operationId;
     try {
-      await batchActions.cancel(operationId);
-      showToast("已请求取消批量操作，正在整理已完成项");
+      const result = await batchActions.cancel(operationId);
+      const isSameOperation = activeBatchOperationIdRef.current === operationId;
+      const feedback = resolveCancelOperationFeedback({
+        kind: "batch",
+        requested: result.requested,
+      });
+      if (result.requested) {
+        if (isSameOperation) showToast(feedback.message, { tone: feedback.tone });
+      } else {
+        if (batchCancelOperationIdRef.current === operationId) batchCancelOperationIdRef.current = "";
+        if (isSameOperation || !activeBatchOperationIdRef.current) {
+          showToast(feedback.message, { tone: feedback.tone });
+        }
+      }
     } catch (error) {
+      if (batchCancelOperationIdRef.current === operationId) batchCancelOperationIdRef.current = "";
       showActionError(error, "无法取消批量操作，请稍候查看结果");
     }
   }
 
-  async function handleUndo() {
+  async function handleUndo(input) {
     if (!isTauriRuntime || batchBusyRef.current) return;
+    const undoRequest = resolveUndoRequest(input);
+    if (undoRequest.targeted && undoRequest.expectedRevision === null) {
+      showToast("撤销目标已经发生变化，请先刷新索引");
+      return;
+    }
     const operationId = createOperationId("undo");
     operationReporter?.startOperation({ id: operationId, operation: "undo" });
     batchBusyRef.current = true;
     setBatchBusy(true);
     try {
-      const result = await historyActions.undoLast();
+      const result = undoRequest.targeted
+        ? await historyActions.undoLast(undoRequest.expectedRevision)
+        : await historyActions.undoLast();
       if (!await reloadIndexPreservingState(result.revision)) throw new Error("撤销已提交，但界面同步失败，请刷新");
       operationReporter?.finishOperation(operationId, {
         status: "success",
@@ -634,7 +697,8 @@ export function useLibraryActions({
       showToast("已撤销上一项可撤销的索引操作");
       setSelectedIds([]);
     } catch (error) {
-      operationReporter?.failOperation(operationId, "撤销不可用，索引可能已经发生变化");
+      const message = getOperationError(error, "撤销不可用，索引可能已经发生变化");
+      operationReporter?.failOperation(operationId, message);
       showActionError(error, "撤销不可用，索引可能已经发生变化");
     } finally {
       batchBusyRef.current = false;
@@ -660,8 +724,9 @@ export function useLibraryActions({
     try {
       const result = await mutationActions.createGroup(normalized);
       if (!await reloadIndexPreservingState(result.revision)) throw new Error("分组已保存，但界面同步失败，请刷新");
+      const undoRevision = getCommittedUndoRevision(result);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1 });
-      showToast(`已创建分组“${normalized}”`);
+      showToast(`已创建分组“${normalized}”`, undoRevision !== null ? { undoRevision } : undefined);
       return true;
     } catch (error) {
       operationReporter?.failOperation(operationId, "创建分组失败，请重试");
@@ -687,8 +752,9 @@ export function useLibraryActions({
     try {
       const result = await mutationActions.renameGroup(groupId, normalized);
       if (!await reloadIndexPreservingState(result.revision)) throw new Error("分组已保存，但界面同步失败，请刷新");
+      const undoRevision = getCommittedUndoRevision(result);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1 });
-      showToast(`分组已重命名为“${normalized}”`);
+      showToast(`分组已重命名为“${normalized}”`, undoRevision !== null ? { undoRevision } : undefined);
       return true;
     } catch (error) {
       operationReporter?.failOperation(operationId, "重命名分组失败，请重试");
@@ -709,8 +775,9 @@ export function useLibraryActions({
     try {
       const result = await mutationActions.deleteGroup(groupId);
       if (!await reloadIndexPreservingState(result.revision)) throw new Error("分组已删除，但界面同步失败，请刷新");
+      const undoRevision = getCommittedUndoRevision(result);
       operationReporter?.finishOperation(operationId, { status: "success", totalCount: 1, successCount: 1 });
-      showToast("分组已删除，资料记录和原文件未改变");
+      showToast("分组已删除，资料记录和原文件未改变", undoRevision !== null ? { undoRevision } : undefined);
       return true;
     } catch (error) {
       operationReporter?.failOperation(operationId, "删除分组失败，请重试");
@@ -786,10 +853,42 @@ export function useLibraryActions({
   async function handleCancelImport() {
     const operationId = activeImportOperationIdRef.current;
     if (!isTauriRuntime || !operationId) return;
+    const currentProgress = recursiveImportProgressRef.current;
+    if (currentProgress && currentProgress.operationId === operationId && !isRecursiveImportCancellable(currentProgress)) {
+      const feedback = resolveCancelOperationFeedback({
+        kind: "import",
+        requested: false,
+        phase: currentProgress.phase,
+      });
+      showToast(feedback.message, { tone: feedback.tone });
+      return;
+    }
+    if (importCancelStateRef.current !== "idle") return;
+    updateImportCancelState("requesting");
     try {
-      await importActions.cancel(operationId);
-      showToast("已请求取消扫描，正在整理已完成项");
+      const result = await importActions.cancel(operationId);
+      const isSameOperation = activeImportOperationIdRef.current === operationId;
+      const latestPhase = isSameOperation ? recursiveImportProgressRef.current?.phase : null;
+      const feedback = resolveCancelOperationFeedback({
+        kind: "import",
+        requested: result.requested,
+        phase: latestPhase,
+      });
+      if (result.requested) {
+        if (isSameOperation) {
+          updateImportCancelState("requested");
+          showToast(feedback.message, { tone: feedback.tone });
+        }
+      } else {
+        if (isSameOperation) updateImportCancelState("idle");
+        if (isSameOperation || !activeImportOperationIdRef.current) {
+          showToast(feedback.message, { tone: feedback.tone });
+        }
+      }
     } catch (error) {
+      if (activeImportOperationIdRef.current === operationId) {
+        updateImportCancelState("idle");
+      }
       showActionError(error, "无法取消扫描，请稍候查看操作中心");
     }
   }
@@ -818,7 +917,8 @@ export function useLibraryActions({
     operationReporter?.startOperation({ id: operationId, operation: "recursive-import" });
     activeImportOperationIdRef.current = operationId;
     retryImportRef.current = { operationId, paths: [...paths], policy: normalizedPolicy };
-    setRecursiveImportProgress({
+    updateImportCancelState("idle");
+    updateRecursiveImportProgress({
       operationId,
       phase: "scanning",
       scannedCount: 0,
@@ -874,7 +974,8 @@ export function useLibraryActions({
       showActionError(error, "递归导入失败，请检查文件夹和访问权限");
     } finally {
       activeImportOperationIdRef.current = "";
-      setRecursiveImportProgress(null);
+      updateImportCancelState("idle");
+      updateRecursiveImportProgress(null);
       indexingRef.current = false;
       setIndexing(false);
     }
@@ -1017,11 +1118,13 @@ export function useLibraryActions({
     handleRetryBatch,
     retryOperation: handleRetryOperation,
     canRetryOperation,
+    importCancelState,
     recursiveImportProgress,
     handleUndo,
     indexRealPaths,
     openFromFloating,
     openRepositionPicker,
+    repositioningId,
     pendingAction,
     renameName,
     renameValidation,

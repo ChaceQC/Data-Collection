@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from "react";
 import { X } from "@phosphor-icons/react";
+import { createDialogStack, createDialogTrapHandlers } from "../features/appInteractionModel.js";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -11,6 +12,9 @@ const FOCUSABLE_SELECTOR = [
   "[contenteditable=\"true\"]",
   "[tabindex]:not([tabindex=\"-1\"])",
 ].join(",");
+
+const openDialogStack = createDialogStack();
+let savedBodyOverflow = "";
 
 export function useDialogFocusTrap({ dialogRef, onClose, busy = false, initialFocusRef }) {
   const onCloseRef = useRef(onClose);
@@ -24,48 +28,26 @@ export function useDialogFocusTrap({ dialogRef, onClose, busy = false, initialFo
     const dialog = dialogRef.current;
     if (!dialog) return undefined;
     const restoreTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (openDialogStack.size() === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    openDialogStack.push(dialog);
     const focusFrame = window.requestAnimationFrame(() => {
+      if (!openDialogStack.isTop(dialog)) return;
       const preferred = initialFocusRefRef.current?.current;
       const target = preferred || dialog.querySelector(FOCUSABLE_SELECTOR) || dialog;
       target.focus();
     });
 
-    function handleKeyDown(event) {
-      if (event.key === "Escape") {
-        if (!busyRef.current) {
-          event.preventDefault();
-          event.stopPropagation();
-          onCloseRef.current();
-        }
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const focusable = [...dialog.querySelectorAll(FOCUSABLE_SELECTOR)];
-      if (!focusable.length) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    function handleFocusIn(event) {
-      if (dialog.contains(event.target)) return;
-      event.preventDefault();
-      const preferred = initialFocusRefRef.current?.current;
-      const target = preferred || dialog.querySelector(FOCUSABLE_SELECTOR) || dialog;
-      target.focus();
-    }
+    const { handleKeyDown, handleFocusIn } = createDialogTrapHandlers({
+      dialog,
+      stack: openDialogStack,
+      onClose: () => onCloseRef.current(),
+      isBusy: () => Boolean(busyRef.current),
+      getInitialFocus: () => initialFocusRefRef.current?.current || null,
+      focusableSelector: FOCUSABLE_SELECTOR,
+    });
 
     document.addEventListener("keydown", handleKeyDown, true);
     document.addEventListener("focusin", handleFocusIn, true);
@@ -73,10 +55,19 @@ export function useDialogFocusTrap({ dialogRef, onClose, busy = false, initialFo
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener("keydown", handleKeyDown, true);
       document.removeEventListener("focusin", handleFocusIn, true);
-      document.body.style.overflow = previousOverflow;
-      const fallbackTarget = document.querySelector("[data-dialog-return-focus=\"true\"]");
-      const target = restoreTarget?.isConnected ? restoreTarget : fallbackTarget;
-      target?.focus();
+      openDialogStack.remove(dialog);
+      const nextTop = openDialogStack.top();
+      if (!nextTop) {
+        document.body.style.overflow = savedBodyOverflow;
+        const fallbackTarget = document.querySelector("[data-dialog-return-focus=\"true\"]");
+        const target = restoreTarget?.isConnected ? restoreTarget : fallbackTarget;
+        target?.focus();
+      } else {
+        const target = restoreTarget?.isConnected && nextTop.contains(restoreTarget)
+          ? restoreTarget
+          : nextTop.querySelector(FOCUSABLE_SELECTOR) || nextTop;
+        target?.focus();
+      }
     };
   }, [dialogRef]);
 }

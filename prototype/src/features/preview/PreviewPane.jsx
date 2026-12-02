@@ -21,6 +21,7 @@ import {
   getAdjacentPreviewEntries,
   getPreviewActionCapabilities,
   getPreviewStatusLabel,
+  isNavigablePreviewEntry,
 } from "./previewTypes";
 import { isTextEntryTarget } from "../../lib/keyboardModel.js";
 import { TextPreviewer } from "./TextPreviewer";
@@ -55,6 +56,7 @@ export function PreviewPane({
   entry,
   onOutcomeError,
   navigationEntries = [],
+  adjacentEntries = null,
   directoryView,
   onClose,
   onRetry,
@@ -78,12 +80,12 @@ export function PreviewPane({
   const effectiveRetryNonce = retryNonce ?? localRetryNonce;
   const { canReveal, canUseFileActions, isDirectoryEntry, isIndexEntry } = getPreviewActionCapabilities(entry);
   const previewEntries = useMemo(
-    () => (Array.isArray(navigationEntries) ? navigationEntries : []).filter((item) => item?.id && item.kind !== "folder" && !item.invalid),
+    () => (Array.isArray(navigationEntries) ? navigationEntries : []).filter(isNavigablePreviewEntry),
     [navigationEntries],
   );
   const adjacent = useMemo(
-    () => getAdjacentPreviewEntries(previewEntries, entry?.id),
-    [entry?.id, previewEntries],
+    () => adjacentEntries || getAdjacentPreviewEntries(previewEntries, entry?.id),
+    [adjacentEntries, entry?.id, previewEntries],
   );
 
   const requestRetry = useCallback(() => {

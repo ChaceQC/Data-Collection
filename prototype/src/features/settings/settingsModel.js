@@ -56,6 +56,20 @@ export function getChangedSettingsFields(base, next) {
   });
 }
 
+export function getChangedListPreferences(previous, next, { initial = false } = {}) {
+  const normalizedPrevious = normalizeSettings(previous);
+  const normalizedNext = normalizeSettings(next);
+  const sortChanged = normalizedPrevious.defaultSort.key !== normalizedNext.defaultSort.key
+    || normalizedPrevious.defaultSort.direction !== normalizedNext.defaultSort.direction;
+  const pageSizeChanged = normalizedPrevious.pageSize !== normalizedNext.pageSize;
+  return {
+    shouldUpdateSort: Boolean(initial || sortChanged),
+    sort: normalizedNext.defaultSort,
+    shouldUpdatePageSize: Boolean(initial || pageSizeChanged),
+    pageSize: normalizedNext.pageSize,
+  };
+}
+
 export function mergeSettingsFields(latest, draft, fields = SETTINGS_EDITABLE_FIELDS) {
   const current = normalizeSettings(latest);
   const next = normalizeSettings(draft);

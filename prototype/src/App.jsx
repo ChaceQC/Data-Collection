@@ -15,6 +15,8 @@ import {
   EntryDetailsDialog,
 } from "./features/library/LibraryEntryDialogs.jsx";
 import { ImportFolderDialog } from "./features/library/ImportFolderDialog.jsx";
+import { EmptyImportProgress, ImportProgressBanner } from "./features/library/ImportProgressNotice.jsx";
+import { getImportProgressView } from "./features/library/recursiveImportModel.js";
 import { LibraryPanel } from "./features/library/LibraryPanel";
 import { useIndexController } from "./features/library/useIndexController";
 import { useLibraryActions } from "./features/library/useLibraryActions";
@@ -34,6 +36,17 @@ import {
   SEARCH_MODES,
 } from "./features/library/libraryModel";
 import { isMainIndexEntry } from "./features/library/libraryControllerModel.js";
+import {
+  canUndoToast,
+  getNextSidebarGroupIds,
+  normalizeToastUndoRevision,
+  resolveTopClosableLayer,
+  resolveTrayOpenSettingsAction,
+} from "./features/appInteractionModel.js";
+import {
+  isNavigablePreviewEntry,
+  resolvePreviewNavigationState,
+} from "./features/preview/previewTypes.js";
 import {
   KEYBOARD_ACTIONS,
   getKeyboardAction,
@@ -194,11 +207,13 @@ function App() {
     setToast({
       id: Date.now() + Math.random(),
       message: text,
-      tone: options.tone || resolveToastTone(text),
+      tone: options?.tone || resolveToastTone(text),
+      undoRevision: normalizeToastUndoRevision(options?.undoRevision),
     });
   }, []);
   const filesRef = useRef([]);
-  const previewEntriesRef = useRef([]);
+  const previewAnchorRef = useRef(null);
+  const adjacentPreviewRef = useRef({ previous: null, next: null, inList: false });
   const tagFilterSequenceRef = useRef(0);
   const libraryContextKeyRef = useRef("");
   const clearBatchSelection = useCallback(() => setSelectedIds([]), []);
@@ -229,16 +244,22 @@ function App() {
       const focusRequest = focusRequestRef.current;
       const preservePreview = focusRequest?.preview === true
         && focusRequest.fileId === previewEntryIdRef.current;
-      previewEntriesRef.current = [];
+      previewAnchorRef.current = null;
+      adjacentPreviewRef.current = { previous: null, next: null, inList: false };
       setPreviewEntries([]);
       setPreviewRetryNonce(0);
       if (!preservePreview) navigation.setPreviewEntryId(null);
     }
   }, [navigation.setPreviewEntryId]);
   const handleVisibleEntriesChange = useCallback((entries) => {
-    previewEntriesRef.current = entries;
     setPreviewEntries(entries);
   }, []);
+  const handlePreviewClose = useCallback(() => {
+    previewAnchorRef.current = null;
+    adjacentPreviewRef.current = { previous: null, next: null, inList: false };
+    setPreviewRetryNonce(0);
+    navigation.setPreviewEntryId(null);
+  }, [navigation.setPreviewEntryId]);
   const index = useIndexController({
     isTauriRuntime: IS_TAURI_RUNTIME,
     initialFiles: INITIAL_FILES,
@@ -250,16 +271,23 @@ function App() {
     operationReporter: operations,
   });
   filesRef.current = index.files;
+  const handleApplyDefaultSort = useCallback((nextSort) => {
+    setSort((current) => current.key === nextSort.key && current.direction === nextSort.direction ? current : nextSort);
+  }, []);
+  const handleApplyDefaultPageSize = useCallback((nextPageSize) => {
+    setPageSize((current) => current === nextPageSize ? current : nextPageSize);
+  }, []);
   const settingsController = useSettingsController({
     isTauriRuntime: IS_TAURI_RUNTIME,
     showToast,
-    onSortChange: setSort,
-    onPageSizeChange: setPageSize,
+    onSortChange: handleApplyDefaultSort,
+    onPageSizeChange: handleApplyDefaultPageSize,
   });
   const actions = useLibraryActions({
     isTauriRuntime: IS_TAURI_RUNTIME,
     navigationContext: JSON.stringify([navigation.activeNav, navigation.directoryView?.contextKey, navigation.selectedId, navigation.previewEntryId]),
     files: index.files,
+    getLatestFiles: index.getLatestFiles,
     setFiles: index.setFiles,
     settings: settingsController.settings,
     setActiveNav: navigation.setActiveNav,
@@ -294,17 +322,45 @@ function App() {
     applySettings(nextSettings);
     if (warning) showToast(warning);
   }, [applySettings, showToast]);
+  const handleOpenSettingsFromTray = useCallback(() => {
+    const decision = resolveTrayOpenSettingsAction({
+      settingsOpen,
+      settingsLoading,
+      hasBlockingModal: Boolean(actions.pendingAction || groupManagerOpen || index.resetConfirmationOpen),
+      previewOpen: Boolean(navigation.previewEntryId),
+      detailsOpen: Boolean(detailsEntryId),
+    });
+    if (decision.action === "noop") return;
+    if (decision.action === "busy" || decision.action === "blocked") {
+      showToast(decision.message);
+      return;
+    }
+    if (decision.closePreview) handlePreviewClose();
+    if (decision.closeDetails) setDetailsEntryId("");
+    setSettingsOpen(true);
+  }, [
+    actions.pendingAction,
+    detailsEntryId,
+    groupManagerOpen,
+    handlePreviewClose,
+    index.resetConfirmationOpen,
+    navigation.previewEntryId,
+    setSettingsOpen,
+    settingsLoading,
+    settingsOpen,
+    showToast,
+  ]);
   const windowController = useWindowController({
     isTauriRuntime: IS_TAURI_RUNTIME,
     onIndexChanged: index.reloadIndexPreservingState,
     onOpenFloating: actions.openFromFloating,
-    onOpenSettings: () => setSettingsOpen(true),
+    onOpenSettings: handleOpenSettingsFromTray,
     onSettingsChanged: handleSettingsChanged,
     showToast,
   });
   const { files, groups, indexReady, indexRecovery, indexing, latestRevision, refreshing, refreshError, diagnosticExporting, undoStatus } = index;
   const { activeNav, clearFocusRequest, directoryError, directoryLoading, directoryView, focusRequest, handleRowClick, handleRowKeyDown, openBreadcrumb, previewEntryId, retryDirectory, searchQuery, selectNav, selectedId, setSearchQuery } = navigation;
-  const { addTag, batchBusy, busyFileId, canRetryOperation, choosePaths, closePendingAction, confirmBatchRemove, confirmDelete, confirmFolderImport, confirmGroup, confirmRemove, confirmRename, confirmTags, createGroup, deleteGroup, dragActive, fileInputRef, folderInputRef, groupBusy, groupDraft, handleBatchFavorite, handleBatchGroup, handleBatchTags, handleCancelBatch, handleCancelImport, handleCopy, handleCopyLocation, handleDragLeave, handleDragOver, handleDrop, handleFavorite, handleOpenDefault, handleReveal, handleRetryBatch, handleUndo, openRepositionPicker, pendingAction, recursiveImportProgress, removeTag, renameName, renameGroup, renameValidation, requestBatchRemove, requestDelete, requestEditTags, requestRemove, requestRename, requestSetGroup, retryBatch, retryOperation, setGroupDraft, setRenameName, setTagInput, tagDraft, tagInput } = actions;
+  const { addTag, batchBusy, busyFileId, canRetryOperation, choosePaths, closePendingAction, confirmBatchRemove, confirmDelete, confirmFolderImport, confirmGroup, confirmRemove, confirmRename, confirmTags, createGroup, deleteGroup, dragActive, fileInputRef, folderInputRef, groupBusy, groupDraft, handleBatchFavorite, handleBatchGroup, handleBatchTags, handleCancelBatch, handleCancelImport, handleCopy, handleCopyLocation, handleDragLeave, handleDragOver, handleDrop, handleFavorite, handleOpenDefault, handleReveal, handleRetryBatch, handleUndo, importCancelState, openRepositionPicker, pendingAction, recursiveImportProgress, removeTag, renameName, renameGroup, renameValidation, repositioningId, requestBatchRemove, requestDelete, requestEditTags, requestRemove, requestRename, requestSetGroup, retryBatch, retryOperation, setGroupDraft, setRenameName, setTagInput, tagDraft, tagInput } = actions;
   const { floatingWindowError, floatingWindowRetrying, handleWindowAction, retryFloatingBall } = windowController;
 
   useEffect(() => subscribeThemePreference(setThemeMode), []);
@@ -318,15 +374,23 @@ function App() {
   }, []);
 
   const handleSelectSidebarGroup = useCallback((groupId) => {
-    if (activeNav !== "library" || directoryView) selectNav("library");
-    setFilters((current) => {
-      const isSoleSelected = current.groupIds.length === 1 && current.groupIds[0] === groupId;
-      return { ...current, groupIds: isSoleSelected ? [] : [groupId] };
-    });
+    const isLibraryRoot = activeNav === "library" && !directoryView;
+    if (!isLibraryRoot) selectNav("library");
+    setFilters((current) => ({
+      ...current,
+      groupIds: getNextSidebarGroupIds({
+        activeNav,
+        directoryView,
+        currentGroupIds: current.groupIds,
+        targetGroupId: groupId,
+      }),
+    }));
   }, [activeNav, directoryView, selectNav]);
 
   const handlePreviewNavigate = useCallback((nextEntry) => {
-    if (!nextEntry?.id || !previewEntriesRef.current.some((entry) => entry.id === nextEntry.id)) return;
+    if (!isNavigablePreviewEntry(nextEntry)) return;
+    const { previous, next } = adjacentPreviewRef.current;
+    if (nextEntry.id !== previous?.id && nextEntry.id !== next?.id) return;
     navigation.setSelectedId(nextEntry.id);
     setPreviewRetryNonce(0);
     navigation.setPreviewEntryId(nextEntry.id);
@@ -335,10 +399,6 @@ function App() {
     setPreviewRetryNonce((current) => current + 1);
     showToast("正在重试预览");
   }, [showToast]);
-  const handlePreviewClose = useCallback(() => {
-    setPreviewRetryNonce(0);
-    navigation.setPreviewEntryId(null);
-  }, [navigation.setPreviewEntryId]);
   const handlePreviewReveal = useCallback((entry, currentDirectoryView) => handleReveal(entry, currentDirectoryView), [handleReveal]);
   const handlePreviewCopyLocation = useCallback((entry, currentDirectoryView) => handleCopyLocation(entry, currentDirectoryView), [handleCopyLocation]);
 
@@ -369,6 +429,18 @@ function App() {
     navigation.setPreviewEntryId(file.id);
   }, [navigation.setPreviewEntryId, navigation.setSelectedId]);
   const detailsEntry = detailsEntryId ? files.find((file) => file.id === detailsEntryId) : null;
+  const previewSourceEntries = directoryView?.entries || files;
+  const previewEntry = previewEntryId
+    ? previewSourceEntries.find((file) => file.id === previewEntryId) || null
+    : null;
+  const previewNavigation = resolvePreviewNavigationState(
+    previewEntries,
+    previewEntry ? previewEntryId : null,
+    previewAnchorRef.current,
+  );
+  previewAnchorRef.current = previewNavigation.anchor;
+  adjacentPreviewRef.current = previewNavigation.adjacent;
+  const adjacentPreview = previewNavigation.adjacent;
 
   useEffect(() => {
     setSelectedIds((current) => retainExistingSelection(current, files));
@@ -391,13 +463,28 @@ function App() {
   }, []);
 
   keyboardStateRef.current = {
+    pendingAction,
     closePendingAction,
+    resetConfirmationOpen: index.resetConfirmationOpen,
+    resetConfirmationBusy: refreshing,
+    closeResetConfirmation: () => index.setResetConfirmationOpen(false),
     detailsEntryId,
     groupManagerOpen,
+    groupManagerBusy: groupBusy,
+    previewEntryId,
     handlePreviewClose,
-    modalOpen: Boolean(settingsOpen || detailsEntryId || previewEntryId || pendingAction || groupManagerOpen),
-    refreshIndex: index.handleRefreshIndex,
     settingsOpen,
+    settingsSaving,
+    setSettingsOpen,
+    modalOpen: Boolean(
+      settingsOpen
+      || detailsEntryId
+      || previewEntryId
+      || pendingAction
+      || groupManagerOpen
+      || index.resetConfirmationOpen
+    ),
+    refreshIndex: index.handleRefreshIndex,
     undoStatus,
     choosePaths,
     handleUndo,
@@ -411,27 +498,16 @@ function App() {
     }
 
     function closeTopLayer(state) {
-      if (state.pendingAction) {
-        state.closePendingAction();
-        return true;
-      }
-      if (state.groupManagerOpen) {
-        setGroupManagerOpen(false);
-        return true;
-      }
-      if (state.detailsEntryId) {
-        setDetailsEntryId("");
-        return true;
-      }
-      if (navigation.previewEntryId) {
-        state.handlePreviewClose();
-        return true;
-      }
-      if (state.settingsOpen) {
-        setSettingsOpen(false);
-        return true;
-      }
-      return false;
+      const top = resolveTopClosableLayer(state);
+      if (!top) return false;
+      if (!top.close) return true;
+      if (top.layer === "group-manager") setGroupManagerOpen(false);
+      else if (top.layer === "pending-action") state.closePendingAction();
+      else if (top.layer === "reset-confirmation") state.closeResetConfirmation();
+      else if (top.layer === "settings") state.setSettingsOpen(false);
+      else if (top.layer === "details") setDetailsEntryId("");
+      else if (top.layer === "preview") state.handlePreviewClose();
+      return true;
     }
 
     function handleKeyDown(event) {
@@ -457,9 +533,13 @@ function App() {
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [navigation.previewEntryId, setSettingsOpen]);
+  }, []);
 
-  const showUndoInToast = Boolean(toast && undoStatus && toast.tone === "success");
+  const showUndoInToast = canUndoToast({
+    toast,
+    undoStatus,
+    currentRevision: latestRevision,
+  });
   useEffect(() => {
     if (!toast) return undefined;
     const duration = showUndoInToast ? 5600 : 3600;
@@ -468,6 +548,11 @@ function App() {
   }, [showUndoInToast, toast]);
 
   const hasLibraryFiles = files.length > 0;
+  const importProgressView = getImportProgressView({
+    recursiveImportProgress,
+    indexing,
+    cancelState: importCancelState,
+  });
   const activeSidebarGroupId = activeNav === "library" && !directoryView && filters.groupIds.length === 1
     ? filters.groupIds[0]
     : "";
@@ -706,35 +791,16 @@ function App() {
           </div>
         )}
 
-        {hasLibraryFiles && (recursiveImportProgress || indexing) && (
-          <div className="import-progress-banner" role="status" aria-live="polite" data-tauri-drag-region="false">
-            <div className="import-progress-copy">
-              <strong>{recursiveImportProgress ? "正在扫描文件夹..." : "正在建立本地索引..."}</strong>
-              {recursiveImportProgress && (
-                <span>
-                  已检查 {recursiveImportProgress.scannedCount} 项，发现 {recursiveImportProgress.candidateCount} 个文件，已准备 {recursiveImportProgress.acceptedCount} 项，跳过 {recursiveImportProgress.skippedCount} 项{recursiveImportProgress.currentName ? `：${recursiveImportProgress.currentName}` : ""}
-                </span>
-              )}
-            </div>
-            <progress aria-label="导入进度" />
-            {recursiveImportProgress && (
-              <button type="button" className="text-button" onClick={() => void handleCancelImport()}>取消扫描</button>
-            )}
-          </div>
+        {hasLibraryFiles && importProgressView && (
+          <ImportProgressBanner view={importProgressView} onCancel={handleCancelImport} />
         )}
 
         {!hasLibraryFiles && (
           <section className={`drop-zone ${dragActive ? "is-dragging" : ""}`} data-tauri-drag-region="false" data-testid="drop-zone">
             <div className="drop-zone-icon" aria-hidden="true"><FolderOpen size={36} weight="duotone" /></div>
-            <h2>{recursiveImportProgress ? "正在扫描文件夹..." : indexing ? "正在建立本地索引..." : dragActive ? "松开鼠标即可登记资料" : "把资料放进一个可检索的本地库"}</h2>
+            <h2>{importProgressView ? importProgressView.title : dragActive ? "松开鼠标即可登记资料" : "把资料放进一个可检索的本地库"}</h2>
             <p className="drop-zone-subtitle">将文件或文件夹拖放到此处，仅登记路径与元数据，不复制或修改原文件</p>
-            {recursiveImportProgress && (
-              <div className="recursive-import-progress" role="status" aria-live="polite">
-                <progress aria-label="递归导入进度" />
-                <span>已检查 {recursiveImportProgress.scannedCount} 项，发现 {recursiveImportProgress.candidateCount} 个文件，已准备 {recursiveImportProgress.acceptedCount} 项，跳过 {recursiveImportProgress.skippedCount} 项{recursiveImportProgress.currentName ? `：${recursiveImportProgress.currentName}` : ""}</span>
-                <button type="button" className="text-button" onClick={() => void handleCancelImport()}>取消扫描</button>
-              </div>
-            )}
+            <EmptyImportProgress view={importProgressView} onCancel={handleCancelImport} />
             <div className="drop-actions">
               <button type="button" className="button button-primary" data-testid="import-folder" aria-keyshortcuts="Control+Shift+O" onClick={() => void choosePaths("folder")} disabled={indexing}>
                 <FolderOpen size={18} weight="bold" aria-hidden="true" /><span>导入文件夹</span>
@@ -816,6 +882,7 @@ function App() {
           onOpenBreadcrumb={openBreadcrumb}
           onRetryDirectory={retryDirectory}
           onReposition={openRepositionPicker}
+          repositioningId={repositioningId}
           onFavorite={handleFavorite}
           onRemove={requestRemove}
           onCopy={handleCopy}
@@ -831,28 +898,24 @@ function App() {
         />
       </main>
 
-      {previewEntryId && (() => {
-        const hasPreviewEntry = previewEntries.some((file) => file.id === previewEntryId);
-        const currentEntries = hasPreviewEntry ? previewEntries : (directoryView?.entries || files);
-        const previewEntry = currentEntries.find((file) => file.id === previewEntryId);
-        return previewEntry ? (
-          <PreviewPane
-            entry={previewEntry}
-            onOutcomeError={showToast}
-            navigationEntries={currentEntries}
-            directoryView={directoryView}
-            onClose={handlePreviewClose}
-            onRetry={handlePreviewRetry}
-            onReposition={openRepositionPicker}
-            onOpenDefault={handleOpenDefault}
-            onReveal={handlePreviewReveal}
-            onCopyLocation={handlePreviewCopyLocation}
-            onFavorite={handleFavorite}
-            onNavigate={handlePreviewNavigate}
-            retryNonce={previewRetryNonce}
-          />
-        ) : null;
-      })()}
+      {previewEntry && (
+        <PreviewPane
+          entry={previewEntry}
+          onOutcomeError={showToast}
+          navigationEntries={previewEntries}
+          adjacentEntries={adjacentPreview}
+          directoryView={directoryView}
+          onClose={handlePreviewClose}
+          onRetry={handlePreviewRetry}
+          onReposition={openRepositionPicker}
+          onOpenDefault={handleOpenDefault}
+          onReveal={handlePreviewReveal}
+          onCopyLocation={handlePreviewCopyLocation}
+          onFavorite={handleFavorite}
+          onNavigate={handlePreviewNavigate}
+          retryNonce={previewRetryNonce}
+        />
+      )}
 
       {detailsEntry && <EntryDetailsDialog file={detailsEntry} groups={groups} busy={busyFileId === detailsEntry.id} onClose={() => setDetailsEntryId("")} onFavorite={handleFavorite} onPreview={handleDetailsPreview} onCopyLocation={handleCopyLocation} onReveal={handleReveal} onOpenDefault={handleOpenDefault} onEditTags={handleOpenEditTags} onSetGroup={handleOpenSetGroup} onTagClick={handleTagFilter} />}
 
@@ -878,9 +941,11 @@ function App() {
             <button
               type="button"
               className="toast-action-button"
+              disabled={batchBusy}
               onClick={() => {
+                const targetRevision = toast.undoRevision;
                 setToast(null);
-                void handleUndo();
+                if (targetRevision != null) void handleUndo({ expectedRevision: targetRevision });
               }}
             >
               <ArrowCounterClockwise size={14} weight="bold" aria-hidden="true" />

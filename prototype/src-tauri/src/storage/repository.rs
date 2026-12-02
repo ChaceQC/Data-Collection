@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use crate::filesystem::{self, IndexEntry};
 
 use super::{
-    AppState, Group, IndexMergeMode, IndexSnapshot, MergeStats, MutationResult, StorageError,
+    content_index::ContentIndexState, AppState, Group, IndexMergeMode, IndexSnapshot, MergeStats,
+    MutationResult, StorageError,
 };
 
 pub struct IndexRepository<'a> {
@@ -45,8 +46,11 @@ impl<'a> IndexRepository<'a> {
         self.state.update_index_with_undo(operation, mutation)
     }
 
-    pub fn undo_last(&self) -> Result<MutationResult<Vec<String>>, StorageError> {
-        self.state.undo_last()
+    pub fn undo_last(
+        &self,
+        expected_revision: Option<u64>,
+    ) -> Result<MutationResult<Vec<String>>, StorageError> {
+        self.state.undo_last(expected_revision)
     }
 
     pub fn merge_entries(
@@ -135,8 +139,11 @@ impl<'a> IndexRepository<'a> {
         })
     }
 
-    pub fn reset_index_recovery(&self) -> Result<IndexSnapshot, StorageError> {
-        self.state.reset_index_recovery()
+    pub fn reset_index_recovery(
+        &self,
+        content_state: &ContentIndexState,
+    ) -> Result<IndexSnapshot, StorageError> {
+        self.state.reset_index_recovery(content_state)
     }
 
     pub fn export_recovery_diagnostic(

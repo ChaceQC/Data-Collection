@@ -30,6 +30,73 @@ export function getPreviewStatusLabel(status, { demoOnly = false } = {}) {
   return PREVIEW_STATUS_LABELS[status] || "预览状态未知";
 }
 
+export function isNavigablePreviewEntry(entry) {
+  return Boolean(entry?.id && entry.kind !== "folder" && !entry.invalid);
+}
+
+export function createPreviewNavigationAnchor(entries, entryId) {
+  if (!entryId) return null;
+  const navigable = (Array.isArray(entries) ? entries : []).filter(isNavigablePreviewEntry);
+  const currentIndex = navigable.findIndex((entry) => entry.id === entryId);
+  if (currentIndex < 0) return null;
+  return {
+    entryId,
+    precedingIds: navigable.slice(0, currentIndex).map((entry) => entry.id),
+    followingIds: navigable.slice(currentIndex + 1).map((entry) => entry.id),
+  };
+}
+
+export function resolveAdjacentPreviewEntries(entries, entryId, anchor = null) {
+  const navigable = (Array.isArray(entries) ? entries : []).filter(isNavigablePreviewEntry);
+  if (!entryId) return { previous: null, next: null, inList: false };
+  const currentIndex = navigable.findIndex((entry) => entry.id === entryId);
+  if (currentIndex >= 0) {
+    return {
+      previous: navigable[currentIndex - 1] || null,
+      next: navigable[currentIndex + 1] || null,
+      inList: true,
+    };
+  }
+  if (anchor?.entryId === entryId) {
+    const byId = new Map(navigable.map((entry) => [entry.id, entry]));
+    const precedingIds = Array.isArray(anchor.precedingIds) ? anchor.precedingIds : [];
+    const followingIds = Array.isArray(anchor.followingIds) ? anchor.followingIds : [];
+    let previous = null;
+    for (let index = precedingIds.length - 1; index >= 0; index -= 1) {
+      const candidate = byId.get(precedingIds[index]);
+      if (candidate) {
+        previous = candidate;
+        break;
+      }
+    }
+    let next = null;
+    for (let index = 0; index < followingIds.length; index += 1) {
+      const candidate = byId.get(followingIds[index]);
+      if (candidate) {
+        next = candidate;
+        break;
+      }
+    }
+    return { previous, next, inList: false };
+  }
+  return { previous: null, next: null, inList: false };
+}
+
+export function resolvePreviewNavigationState(entries, entryId, previousAnchor = null) {
+  if (!entryId) {
+    return {
+      anchor: null,
+      adjacent: { previous: null, next: null, inList: false },
+    };
+  }
+  const liveAnchor = createPreviewNavigationAnchor(entries, entryId);
+  const anchor = liveAnchor || (previousAnchor?.entryId === entryId ? previousAnchor : null);
+  return {
+    anchor,
+    adjacent: resolveAdjacentPreviewEntries(entries, entryId, anchor),
+  };
+}
+
 export function getAdjacentPreviewEntries(entries, entryId) {
   const currentEntries = Array.isArray(entries) ? entries : [];
   const currentIndex = currentEntries.findIndex((entry) => entry?.id === entryId);

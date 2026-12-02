@@ -5,10 +5,13 @@ import {
   parseCommandError,
   getOperationError,
   parseExternalOpenResult,
+  makeFloatingDragArgs,
   parseFloatingDragResult,
   parseFloatingOpenEvent,
   getPreviewTarget,
   makeDirectoryTarget,
+  makeUndoLastArgs,
+  parseBatchCancelResult,
   parseBatchMutationResult,
   parseIndexChangedEvent,
   parseOperationHistory,
@@ -185,20 +188,51 @@ test("validates floating open intents and external action results", () => {
 
   const dragResult = parseFloatingDragResult({
     moved: true,
+    cursorOnBall: true,
     x: -1280,
     y: -60,
     scaleFactor: 1.25,
     monitorKey: "\\\\.\\DISPLAY2",
     workArea: { x: -1920, y: -120, width: 1920, height: 1040 },
   });
+  assert.equal(dragResult.cursorOnBall, true);
   assert.equal(dragResult.x, -1280);
   assert.equal(dragResult.scaleFactor, 1.25);
   assert.equal(dragResult.workArea.x, -1920);
+  const offBallDragResult = parseFloatingDragResult({
+    moved: false,
+    cursorOnBall: false,
+    x: 100,
+    y: 200,
+    scaleFactor: 1,
+    monitorKey: "DISPLAY1",
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  });
+  assert.equal(offBallDragResult.moved, false);
+  assert.equal(offBallDragResult.cursorOnBall, false);
+  assert.throws(() => parseFloatingDragResult({
+    moved: true,
+    cursorOnBall: true,
+    x: 0,
+    y: 0,
+    scaleFactor: 0,
+    monitorKey: "DISPLAY1",
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  }), IpcContractError);
   assert.throws(() => parseFloatingDragResult({
     moved: true,
     x: 0,
     y: 0,
-    scaleFactor: 0,
+    scaleFactor: 1,
+    monitorKey: "DISPLAY1",
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  }), IpcContractError);
+  assert.throws(() => parseFloatingDragResult({
+    moved: true,
+    cursorOnBall: "true",
+    x: 0,
+    y: 0,
+    scaleFactor: 1,
     monitorKey: "DISPLAY1",
     workArea: { x: 0, y: 0, width: 1920, height: 1080 },
   }), IpcContractError);
@@ -307,4 +341,67 @@ test("validates operation history details without accepting file paths", () => {
   assert.equal(parseOperationHistory({ records: [record], warning: null }).records.length, 1);
   assert.throws(() => parseOperationRecord({ ...record, id: "C:\\secret" }), TypeError);
   assert.throws(() => parseOperationRecord({ ...record, status: "unknown" }), IpcContractError);
+});
+
+test("F01: validates optional expectedRevision args for undo_last", () => {
+  assert.equal(makeUndoLastArgs(), undefined);
+  assert.equal(makeUndoLastArgs(undefined), undefined);
+  assert.deepEqual(makeUndoLastArgs(0), { expectedRevision: 0 });
+  assert.deepEqual(makeUndoLastArgs(7), { expectedRevision: 7 });
+  assert.throws(() => makeUndoLastArgs(null), IpcContractError);
+  assert.throws(() => makeUndoLastArgs(-1), IpcContractError);
+  assert.throws(() => makeUndoLastArgs(1.5), IpcContractError);
+  assert.throws(() => makeUndoLastArgs("7"), IpcContractError);
+});
+
+test("F03: validates cancel_batch_operation requested acknowledgement", () => {
+  assert.deepEqual(parseBatchCancelResult({ requested: true }), { requested: true });
+  assert.deepEqual(parseBatchCancelResult({ requested: false }), { requested: false });
+  assert.throws(() => parseBatchCancelResult(null), IpcContractError);
+  assert.throws(() => parseBatchCancelResult({}), IpcContractError);
+  assert.throws(() => parseBatchCancelResult({ requested: "yes" }), IpcContractError);
+  assert.throws(() => parseBatchCancelResult({ requested: 1 }), IpcContractError);
+});
+
+test("F19: validates optional handoff args for start_floating_drag", () => {
+  assert.equal(makeFloatingDragArgs(), undefined);
+  assert.equal(makeFloatingDragArgs(undefined), undefined);
+  assert.deepEqual(makeFloatingDragArgs({
+    grabOffsetX: 48,
+    grabOffsetY: 32,
+    deltaX: -24,
+    deltaY: 0,
+    released: true,
+  }), {
+    handoff: {
+      grabOffsetX: 48,
+      grabOffsetY: 32,
+      deltaX: -24,
+      deltaY: 0,
+      released: true,
+    },
+  });
+  assert.throws(() => makeFloatingDragArgs(null), IpcContractError);
+  assert.throws(() => makeFloatingDragArgs({}), IpcContractError);
+  assert.throws(() => makeFloatingDragArgs({
+    grabOffsetX: 12.5,
+    grabOffsetY: 10,
+    deltaX: 5,
+    deltaY: 0,
+    released: false,
+  }), IpcContractError);
+  assert.throws(() => makeFloatingDragArgs({
+    grabOffsetX: 12,
+    grabOffsetY: 10,
+    deltaX: 40_000,
+    deltaY: 0,
+    released: false,
+  }), IpcContractError);
+  assert.throws(() => makeFloatingDragArgs({
+    grabOffsetX: 12,
+    grabOffsetY: 10,
+    deltaX: 5,
+    deltaY: 0,
+    released: "true",
+  }), IpcContractError);
 });

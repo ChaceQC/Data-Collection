@@ -1727,6 +1727,12 @@ summary:focus-visible,
   cursor: pointer;
 }
 
+.sort-control select:disabled {
+  color: var(--muted);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .sort-direction-button {
   display: grid;
   width: var(--control-height);
@@ -1742,10 +1748,16 @@ summary:focus-visible,
   transition: color 130ms ease, border-color 130ms ease, background-color 130ms ease;
 }
 
-.sort-direction-button:hover {
+.sort-direction-button:hover:not(:disabled) {
   color: var(--accent-ink);
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+
+.sort-direction-button:disabled {
+  color: var(--muted);
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* ================================
@@ -3964,6 +3976,10 @@ summary:focus-visible,
   background: #0d1316;
 }
 
+.preview-pdf-content > .preview-notice {
+  margin: 10px 14px 0;
+}
+
 .preview-pdf-viewport {
   place-items: start center;
 }
@@ -3973,6 +3989,10 @@ summary:focus-visible,
   max-width: none;
   background: #ffffff;
   box-shadow: 0 5px 18px rgba(0, 0, 0, 0.2);
+}
+
+.preview-pdf-viewport canvas[hidden] {
+  display: none;
 }
 
 .preview-page-control {

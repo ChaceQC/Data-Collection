@@ -269,10 +269,16 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEve
         }
         TrayMenuAction::ToggleFloating => toggle_floating(app),
         TrayMenuAction::RefreshIndex => {
-            let state = app.state::<AppState>();
-            if commands::refresh_index_sync(state.inner(), app).is_err() {
-                emit_error(app, "索引刷新失败，请重试");
-            }
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app_handle.state::<AppState>();
+                if commands::refresh_index_impl(state, app_handle.clone())
+                    .await
+                    .is_err()
+                {
+                    emit_error(&app_handle, "索引刷新失败，请重试");
+                }
+            });
         }
         TrayMenuAction::Exit => {
             let lifecycle_state = app.state::<LifecycleState>();

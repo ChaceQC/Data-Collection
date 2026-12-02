@@ -1,6 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getOperationError } from "../../lib/ipcContracts.js";
+import { isMainIndexEntry } from "./libraryControllerModel.js";
 import { libraryRepository } from "./libraryRepository.js";
 import { getRecentEntries, getRecentOpenedEntries } from "./libraryModel.js";
+
+function getDirectoryErrorFallback(code, isRegistered, fromRefresh) {
+  if (code === "directory-missing") {
+    return isRegistered
+      ? (fromRefresh ? "目录已失效，请重新定位或返回资料库。" : "原文件夹路径已不存在，请重新定位。")
+      : "该子文件夹已不存在，请重新读取或返回资料库。";
+  }
+  if (code === "directory-permission-denied") {
+    return "没有访问该文件夹的权限，请检查系统权限后重试。";
+  }
+  if (code === "directory-invalid") {
+    return fromRefresh
+      ? "目录已失效，请重新选择或返回资料库。"
+      : "目标不是可访问的普通文件夹，无法进入。";
+  }
+  return "无法读取文件夹内容，请检查路径和访问权限。";
+}
+
+export function createDirectoryError(error, folder, trail, { fromRefresh = false } = {}) {
+  const code = typeof error?.code === "string"
+    ? error.code
+    : folder?.invalid
+      ? "directory-missing"
+      : "";
+  const isRegistered = isMainIndexEntry(folder);
+  const fallback = getDirectoryErrorFallback(code, isRegistered, fromRefresh);
+  const message = getOperationError(error, fallback);
+  const canReposition = isRegistered && (Boolean(folder?.invalid) || code === "directory-missing");
+  const retryable = Boolean(folder?.invalid)
+    ? false
+    : fromRefresh && (code === "directory-missing" || code === "directory-invalid")
+      ? false
+      : code === "directory-invalid"
+        ? false
+        : isRegistered && code === "directory-missing"
+          ? false
+          : true;
+  return {
+    code,
+    message,
+    folder,
+    trail: Array.isArray(trail) && trail.length ? trail : folder ? [folder] : [],
+    retryable,
+    canReposition,
+  };
+}
 
 export function useLibraryNavigation({ filesRef, initialSelectedId = "", showToast, clearSelection }) {
   const [activeNav, setActiveNav] = useState("library");
@@ -48,16 +96,13 @@ export function useLibraryNavigation({ filesRef, initialSelectedId = "", showToa
       updateDirectoryView(view);
       setSelectedId(entries[0]?.id || folder.id);
       return true;
-    } catch {
+    } catch (error) {
       if (requestId !== directoryRequestRef.current) return false;
+      const nextError = createDirectoryError(error, folder, trail);
       directoryViewRef.current = null;
       updateDirectoryView(null);
-      setDirectoryError({
-        message: "无法读取文件夹内容，请检查路径和访问权限。",
-        folder,
-        trail,
-      });
-      showToast("无法读取文件夹内容，请检查路径和访问权限");
+      setDirectoryError(nextError);
+      showToast(nextError.message);
       return false;
     } finally {
       if (requestId === directoryRequestRef.current) {
@@ -96,7 +141,7 @@ export function useLibraryNavigation({ filesRef, initialSelectedId = "", showToa
       if (["directory-missing", "directory-invalid"].includes(error?.code)) {
         setDirectoryView(null);
         setPreviewEntryId(null);
-        setDirectoryError({ message: "目录已失效，请重新选择或定位。", folder, trail: view.trail, retryable: false });
+        setDirectoryError(createDirectoryError(error, folder, view.trail, { fromRefresh: true }));
       }
       // 暂时读取失败保留已有目录与预览，刷新错误由同步调用方反馈。
       throw error;
@@ -106,14 +151,14 @@ export function useLibraryNavigation({ filesRef, initialSelectedId = "", showToa
   function openFolder(folder) {
     setSelectedId(folder?.id || "");
     if (folder.invalid) {
+      const nextError = createDirectoryError(
+        { code: "directory-missing", message: "该文件夹路径已失效，请先重新定位。" },
+        folder,
+        [...(directoryView?.trail || []), folder],
+      );
       showToast("文件夹路径已失效，请先重新定位");
       setDirectoryView(null);
-      setDirectoryError({
-        message: "该文件夹路径已失效，请先重新定位。",
-        folder,
-        trail: [...(directoryView?.trail || []), folder],
-        retryable: false,
-      });
+      setDirectoryError(nextError);
       return false;
     }
     const trail = [...(directoryView?.trail || []), folder];

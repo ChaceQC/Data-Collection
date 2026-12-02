@@ -516,17 +516,22 @@ impl AppState {
         })
     }
 
-    pub fn undo_last(&self) -> Result<MutationResult<Vec<String>>, StorageError> {
+    pub fn undo_last(
+        &self,
+        expected_revision: Option<u64>,
+    ) -> Result<MutationResult<Vec<String>>, StorageError> {
         let _guard = self.mutation_lock.lock().map_err(|_| StorageError::State)?;
         let index_path = self.index_path()?;
         let current = self.state_snapshot()?;
         let record = current
             .undo_log
             .last()
-            .cloned()
             .ok_or(StorageError::UndoUnavailable)?;
         if current.revision != record.revision {
             return Err(StorageError::UndoUnavailable);
+        }
+        if expected_revision.is_some_and(|revision| revision != record.revision) {
+            return Err(StorageError::UndoConflict);
         }
 
         let mut next = current.clone();
@@ -640,7 +645,10 @@ impl AppState {
         })
     }
 
-    pub fn reset_index_recovery(&self) -> Result<IndexSnapshot, StorageError> {
+    pub fn reset_index_recovery(
+        &self,
+        content_state: &content_index::ContentIndexState,
+    ) -> Result<IndexSnapshot, StorageError> {
         let _guard = self.mutation_lock.lock().map_err(|_| StorageError::State)?;
         if !self
             .active_file_actions
@@ -657,7 +665,14 @@ impl AppState {
         next.groups.clear();
         next.undo_log.clear();
         next.recovery = None;
-        next.revision = current.revision.saturating_add(1);
+        // 正文缓存可能比损坏后载入的主索引更新，恢复修订号需要越过它。
+        let content_source_revision = content_state
+            .status()
+            .map_or(0, |status| status.source_revision);
+        next.revision = current
+            .revision
+            .max(content_source_revision)
+            .saturating_add(1);
         save_index_document(
             &index_path,
             &next.entries,
@@ -2329,7 +2344,7 @@ mod tests {
             .undo
             .is_some());
 
-        let undone = state.undo_last().expect("favorite should be undoable");
+        let undone = state.undo_last(None).expect("favorite should be undoable");
         assert_eq!(undone.value, vec![entry.id.clone()]);
         assert!(!state.snapshot().expect("snapshot should load").entries[0].favorite);
         assert!(state
@@ -2338,7 +2353,7 @@ mod tests {
             .undo
             .is_none());
         assert!(matches!(
-            state.undo_last(),
+            state.undo_last(None),
             Err(StorageError::UndoUnavailable)
         ));
 
@@ -2347,7 +2362,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_undo_after_a_later_index_revision() {
+    fn rejects_an_older_undo_target_after_later_index_revisions() {
         let index_path = unique_temp_path();
         let source_path = index_path.with_file_name("过期撤销.txt");
         fs::write(&source_path, "内容").expect("source should be written");
@@ -2363,7 +2378,7 @@ mod tests {
                 Ok(true)
             })
             .expect("entry should be saved");
-        state
+        let tagged = state
             .update_index_with_undo("tags", |entries, _groups| {
                 let changed = super::set_entry_tags(entries, &entry.id, &["稍后".to_string()])?;
                 Ok((changed, ()))
@@ -2376,9 +2391,34 @@ mod tests {
             })
             .expect("later index change should be saved");
         assert!(matches!(
-            state.undo_last(),
+            state.undo_last(None),
             Err(StorageError::UndoUnavailable)
         ));
+
+        let before_favorite = state.snapshot().expect("snapshot should load");
+        let favorite = state
+            .update_index_with_undo("favorite", |entries, _groups| {
+                let changed = super::set_favorite(entries, &entry.id, true)?;
+                Ok((changed, ()))
+            })
+            .expect("favorite should be saved with undo");
+        let committed = state.snapshot().expect("snapshot should load");
+        let persisted = fs::read(&index_path).expect("persisted index should be readable");
+        assert!(matches!(
+            state.undo_last(Some(tagged.revision)),
+            Err(StorageError::UndoConflict)
+        ));
+        assert_eq!(state.snapshot().expect("snapshot should load"), committed);
+        assert_eq!(
+            fs::read(&index_path).expect("persisted index should be readable"),
+            persisted
+        );
+
+        let undone = state
+            .undo_last(Some(favorite.revision))
+            .expect("latest favorite should still be undoable");
+        assert_eq!(undone.value, vec![entry.id]);
+        assert_eq!(undone.entries, before_favorite.entries);
 
         let _ = fs::remove_file(source_path);
         let _ = fs::remove_file(index_path);
@@ -2435,7 +2475,7 @@ mod tests {
         assert!(recovery.backup_created);
 
         let snapshot = state
-            .reset_index_recovery()
+            .reset_index_recovery(&Default::default())
             .expect("explicit reset should create an empty index");
         assert!(snapshot.recovery.is_none());
         assert_eq!(snapshot.revision, 1);

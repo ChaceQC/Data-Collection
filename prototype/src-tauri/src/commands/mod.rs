@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-use crate::storage::repository::IndexRepository;
+use crate::storage::{content_index::ContentSyncTrigger, repository::IndexRepository};
 use crate::{
     filesystem::{self, DirectoryEntry, IndexEntry},
     preview::{
@@ -104,15 +104,16 @@ impl BatchState {
         Ok(control)
     }
 
-    pub(crate) fn cancel(&self, operation_id: &str) -> Result<(), CommandError> {
+    pub(crate) fn cancel(&self, operation_id: &str) -> Result<bool, CommandError> {
         let operations = self
             .operations
             .lock()
             .map_err(|_| command_error("batch-state", "批量操作状态不可用", true, "unknown"))?;
-        if let Some(control) = operations.get(operation_id) {
-            control.cancelled.store(true, Ordering::Release);
-        }
-        Ok(())
+        let Some(control) = operations.get(operation_id) else {
+            return Ok(false);
+        };
+        control.cancelled.store(true, Ordering::Release);
+        Ok(true)
     }
 
     pub(crate) fn finish(&self, operation_id: &str) {
@@ -617,9 +618,10 @@ pub(crate) async fn import_folders_recursive_impl(
         )
     })
     .await;
+    // 停止受理扫描取消，再读取已受理请求留下的状态。
+    batch_state.finish(&operation_id);
     let cancelled = control.cancelled();
     let timed_out = control.timed_out();
-    batch_state.finish(&operation_id);
     let scan = match joined {
         Ok(Ok(scan)) => scan,
         Ok(Err(error)) => {
@@ -881,15 +883,18 @@ pub(crate) fn reset_index_recovery_impl(
 ) -> Result<IndexSnapshot, String> {
     let repository = IndexRepository::new(state.inner());
     let previous_revision = repository.snapshot().map_err(storage_message)?.revision;
-    let snapshot = repository.reset_index_recovery().map_err(|error| {
-        if let Ok(current) = repository.snapshot() {
-            if current.revision > previous_revision && current.entries.is_empty() {
-                emit_index_changed(&app, current.revision, Vec::new(), "recovery");
-                return "空索引已保存，但待核对操作清理未完成，请刷新后重试".to_string();
+    let content_state = app.state::<storage::content_index::ContentIndexState>();
+    let snapshot = repository
+        .reset_index_recovery(content_state.inner())
+        .map_err(|error| {
+            if let Ok(current) = repository.snapshot() {
+                if current.revision > previous_revision && current.entries.is_empty() {
+                    emit_index_changed(&app, current.revision, Vec::new(), "recovery");
+                    return "空索引已保存，但待核对操作清理未完成，请刷新后重试".to_string();
+                }
             }
-        }
-        storage_message(error)
-    })?;
+            storage_message(error)
+        })?;
     emit_index_changed(&app, snapshot.revision, Vec::new(), "recovery");
     Ok(snapshot)
 }
@@ -904,9 +909,9 @@ pub(crate) fn export_index_diagnostic_impl(
         .map_err(storage_message)
 }
 
-pub(crate) async fn refresh_index_impl(
+pub(crate) async fn refresh_index_impl<R: Runtime>(
     state: State<'_, AppState>,
-    app: AppHandle,
+    app: AppHandle<R>,
 ) -> Result<IndexRefreshResult, String> {
     let repository = IndexRepository::new(state.inner());
     let entries = repository.snapshot().map_err(storage_message)?.entries;
@@ -1107,7 +1112,7 @@ pub(crate) fn cancel_content_index_impl(
             "unchanged",
         ));
     }
-    state.cancel(&operation_id)
+    state.cancel(&operation_id).map(|_| ())
 }
 
 pub(crate) fn refresh_index_sync<R: Runtime>(
@@ -1145,14 +1150,29 @@ fn apply_refresh_result<R: Runtime>(
         .reconcile_pending_operations()
         .map_err(storage_message)?;
     let mut result = apply_refresh_result_without_reconcile(repository, checked)?;
-    if result.changed_count > 0 {
-        emit_index_changed(app, result.revision, result.changed_ids.clone(), "refresh");
-    }
-    if reconciled {
-        result.recovered_count = 1;
-        if result.changed_ids.is_empty() {
-            emit_index_changed(app, result.revision, Vec::new(), "recovery");
-        }
+    result.recovered_count = usize::from(reconciled);
+    let change_type = if result.changed_count > 0 {
+        Some("refresh")
+    } else {
+        reconciled.then_some("recovery")
+    };
+    if let Some(change_type) = change_type {
+        emit_index_changed_with_sync_trigger(
+            app,
+            result.revision,
+            result.changed_ids.clone(),
+            change_type,
+            ContentSyncTrigger::ManualRefresh,
+        );
+    } else {
+        // 资料索引按秒记录修改时间，正文仍需复核同一秒内的改写。
+        let snapshot = repository.snapshot().map_err(storage_message)?;
+        schedule_content_index_sync(
+            app,
+            snapshot.revision,
+            snapshot.entries,
+            ContentSyncTrigger::ManualRefresh,
+        );
     }
     Ok(result)
 }
@@ -1362,6 +1382,22 @@ pub(crate) fn emit_index_changed<R: Runtime>(
     ids: Vec<String>,
     change_type: &str,
 ) {
+    emit_index_changed_with_sync_trigger(
+        app,
+        revision,
+        ids,
+        change_type,
+        ContentSyncTrigger::IndexRevision,
+    );
+}
+
+fn emit_index_changed_with_sync_trigger<R: Runtime>(
+    app: &AppHandle<R>,
+    revision: u64,
+    ids: Vec<String>,
+    change_type: &str,
+    trigger: ContentSyncTrigger,
+) {
     let event = IndexChangedEvent {
         revision,
         ids,
@@ -1371,7 +1407,7 @@ pub(crate) fn emit_index_changed<R: Runtime>(
     let _ = app.emit_to("main", "index-changed", event);
     if change_type != "preview" {
         if let Ok(snapshot) = app.state::<AppState>().snapshot() {
-            schedule_content_index_sync(app, snapshot.revision, snapshot.entries);
+            schedule_content_index_sync(app, snapshot.revision, snapshot.entries, trigger);
         }
     }
     crate::windows::tray::refresh_menu(app);
@@ -1381,12 +1417,13 @@ pub(crate) fn schedule_content_index_sync<R: Runtime>(
     app: &AppHandle<R>,
     revision: u64,
     entries: Vec<IndexEntry>,
+    trigger: ContentSyncTrigger,
 ) {
     let content_state = app
         .state::<storage::content_index::ContentIndexState>()
         .inner()
         .clone();
-    if !content_state.enqueue_sync(revision, entries) {
+    if !content_state.enqueue_sync(revision, entries, trigger) {
         return;
     }
     let app_for_task = app.clone();

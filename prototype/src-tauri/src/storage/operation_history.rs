@@ -15,6 +15,7 @@ const MAX_OPERATION_COUNT: usize = 20_000;
 const MAX_OPERATION_REASON_CHARS: usize = 180;
 const MAX_OPERATION_MESSAGE_CHARS: usize = 180;
 const MAX_OPERATION_KIND_CHARS: usize = 64;
+const IN_PROGRESS: &str = "in-progress";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,7 +115,19 @@ impl OperationHistoryState {
 
         let mut warning = None;
         let records = match read_history(&history_path) {
-            Ok(Some(records)) => records,
+            Ok(Some(mut records)) => {
+                let finished_at = super::current_timestamp_millis();
+                for record in records
+                    .iter_mut()
+                    .filter(|record| record.status == IN_PROGRESS)
+                {
+                    record.status = "timed-out".to_string();
+                    record.finished_at = Some(finished_at.max(record.started_at));
+                    record.timed_out = true;
+                    record.message = Some("应用退出前操作未完成，请重试".to_string());
+                }
+                records
+            }
             Ok(None) => {
                 if save_history(&history_path, &[]).is_err() {
                     warning = Some("操作历史文件无法写入，当前只保留会话内结果".to_string());
@@ -225,11 +238,19 @@ impl OperationHistoryState {
             .map_err(|_| OperationHistoryError::State)?
             .clone()
             .ok_or(OperationHistoryError::DataDirectory)?;
-        save_history(&path, &[])?;
+        let active_records: Vec<_> = self
+            .records
+            .lock()
+            .map_err(|_| OperationHistoryError::State)?
+            .iter()
+            .filter(|record| record.status == IN_PROGRESS)
+            .cloned()
+            .collect();
+        save_history(&path, &active_records)?;
         *self
             .records
             .lock()
-            .map_err(|_| OperationHistoryError::State)? = Vec::new();
+            .map_err(|_| OperationHistoryError::State)? = active_records;
         *self
             .warning
             .lock()
@@ -281,7 +302,7 @@ fn validate_record(record: &OperationRecord) -> Result<(), OperationHistoryError
         || record.operation.chars().any(char::is_control)
         || !matches!(
             record.status.as_str(),
-            "in-progress" | "success" | "partial-success" | "failed" | "cancelled" | "timed-out"
+            IN_PROGRESS | "success" | "partial-success" | "failed" | "cancelled" | "timed-out"
         )
         || record.started_at < 0
         || record
@@ -448,6 +469,71 @@ mod tests {
             serde_json::from_slice(&fs::read(&path).expect("file should exist"))
                 .expect("history should be JSON");
         assert_eq!(document["version"], OPERATION_HISTORY_FORMAT_VERSION);
+        cleanup(path);
+    }
+
+    #[test]
+    fn clear_preserves_active_record_and_removes_interrupted_history() {
+        let path = unique_path("operation-history-clear.json");
+        let original = OperationHistoryState::default();
+        original
+            .initialize(path.clone())
+            .expect("history should initialize");
+        original
+            .upsert(record("finished", 1))
+            .expect("finished operation should persist");
+        let completed = record("active", 3);
+        let active = OperationRecord {
+            status: "in-progress".to_string(),
+            finished_at: None,
+            success_count: 0,
+            skipped_count: 0,
+            results: Vec::new(),
+            skipped_reasons: Vec::new(),
+            ..completed.clone()
+        };
+        original
+            .upsert(OperationRecord {
+                id: "interrupted".to_string(),
+                started_at: 2,
+                ..active.clone()
+            })
+            .expect("unfinished operation should persist");
+
+        let restarted = OperationHistoryState::default();
+        restarted
+            .initialize(path.clone())
+            .expect("history should reload");
+        let records = restarted.snapshot().expect("history should load").records;
+        assert_eq!(records[0].id, "interrupted");
+        assert_eq!(records[0].status, "timed-out");
+        assert!(records[0].timed_out);
+        assert!(records[0].finished_at.is_some());
+
+        restarted
+            .upsert(active.clone())
+            .expect("current operation should persist");
+        restarted.clear().expect("finished history should clear");
+        assert_eq!(
+            restarted.snapshot().expect("history should load").records,
+            vec![active.clone()]
+        );
+        assert_eq!(
+            super::read_history(&path).expect("history file should load"),
+            Some(vec![active])
+        );
+        restarted
+            .upsert(completed.clone())
+            .expect("current operation should finish with the same ID");
+
+        let reloaded = OperationHistoryState::default();
+        reloaded
+            .initialize(path.clone())
+            .expect("history should reload");
+        assert_eq!(
+            reloaded.snapshot().expect("history should load").records,
+            vec![completed]
+        );
         cleanup(path);
     }
 

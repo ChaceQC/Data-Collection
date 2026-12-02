@@ -1,6 +1,7 @@
 import {
   invokeCommand,
   isDesktopRuntime,
+  makeFloatingDragArgs,
   normalizeFloatingOpenAction,
   parseExternalOpenResult,
   parseFloatingDragResult,
@@ -62,8 +63,8 @@ export function listenFloatingMoved(handler) {
   return getCurrentWindow().onMoved(handler);
 }
 
-export function startFloatingDrag() {
-  return invokeCommand("start_floating_drag", undefined, parseFloatingDragResult);
+export function startFloatingDrag(handoff) {
+  return invokeCommand("start_floating_drag", makeFloatingDragArgs(handoff), parseFloatingDragResult);
 }
 
 export function setFloatingWindowBounds(x, y, width, height, hitRects = null) {
