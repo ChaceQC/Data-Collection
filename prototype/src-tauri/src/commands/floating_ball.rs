@@ -309,6 +309,7 @@ pub struct FloatingHitRectInput {
 
 #[tauri::command]
 pub async fn start_floating_drag(
+    handoff: Option<windows::floating_drag::FloatingDragHandoff>,
     state: State<'_, FloatingBallState>,
     app: AppHandle,
 ) -> Result<windows::floating_drag::FloatingDragResult, CommandError> {
@@ -319,7 +320,7 @@ pub async fn start_floating_drag(
     let dragging_flag = state.dragging_flag();
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        windows::floating_drag::run_native_drag(&app_handle, &window, dragging_flag)
+        windows::floating_drag::run_native_drag(&app_handle, &window, dragging_flag, handoff)
     })
     .await
     .map_err(|_| legacy_command_error("悬浮球移动任务未完成，请重试".to_string()))?

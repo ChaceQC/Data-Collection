@@ -74,6 +74,87 @@ pub struct FloatingDragResult {
     pub work_area: FloatingWorkAreaPayload,
 }
 
+/// 两个位置都使用全局屏幕物理像素；已松手时 latest 是保存的松手点。
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+pub struct FloatingDragHandoff {
+    pub start: tauri::PhysicalPosition<i32>,
+    pub latest: tauri::PhysicalPosition<i32>,
+    #[serde(default)]
+    pub released: bool,
+}
+
+#[cfg(any(test, windows))]
+#[derive(Clone, Copy)]
+struct DragSnapshot {
+    cursor: (i32, i32),
+    primary_down: bool,
+    rect: PhysicalRect,
+    scale: f64,
+}
+
+#[cfg(any(test, windows))]
+struct DragStart {
+    anchor_ratio: (f64, f64),
+    cursor: (i32, i32),
+    rect: PhysicalRect,
+    scale: f64,
+    release_cursor: Option<(i32, i32)>,
+}
+
+#[cfg(any(test, windows))]
+fn prepare_drag_start(
+    snapshot: DragSnapshot,
+    handoff: Option<FloatingDragHandoff>,
+    monitors: &[DragMonitor],
+) -> Result<DragStart, String> {
+    let (start, cursor, release_cursor) = if let Some(handoff) = handoff {
+        let start = handoff.start.into();
+        let latest: (i32, i32) = handoff.latest.into();
+        if !snapshot.rect.contains(start)
+            || !monitors.iter().any(|monitor| {
+                (monitor.x..monitor.x + monitor.width).contains(&latest.0)
+                    && (monitor.y..monitor.y + monitor.height).contains(&latest.1)
+            })
+        {
+            return Err("悬浮球拖动坐标无效".to_string());
+        }
+        if handoff.released {
+            (start, latest, Some(latest))
+        } else if snapshot.primary_down {
+            (start, snapshot.cursor, None)
+        } else {
+            // 已经松手时只提交捕获到的位移，原生采样仅用于命中判断。
+            (start, latest, Some(snapshot.cursor))
+        }
+    } else {
+        (
+            snapshot.cursor,
+            snapshot.cursor,
+            (!snapshot.primary_down).then_some(snapshot.cursor),
+        )
+    };
+    let anchor_ratio = compute_anchor_ratio(start, snapshot.rect);
+    let (rect, scale) = if cursor == start {
+        (snapshot.rect, snapshot.scale)
+    } else {
+        let (rect, scale, _) = compute_drag_step(
+            cursor,
+            anchor_ratio,
+            snapshot.scale,
+            monitors,
+            BALL_SIZE_DIP,
+        );
+        (rect, scale)
+    };
+    Ok(DragStart {
+        anchor_ratio,
+        cursor,
+        rect,
+        scale,
+        release_cursor,
+    })
+}
+
 pub fn compute_anchor_ratio(cursor: (i32, i32), rect: PhysicalRect) -> (f64, f64) {
     let width = rect.width.max(1) as f64;
     let height = rect.height.max(1) as f64;
@@ -220,12 +301,22 @@ pub fn set_window_bounds_atomic<R: Runtime>(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let target = PhysicalRect {
-        x,
-        y,
-        width: width.max(1) as i32,
-        height: height.max(1) as i32,
-    };
+    apply_window_bounds_atomic(
+        window,
+        PhysicalRect {
+            x,
+            y,
+            width: width.max(1) as i32,
+            height: height.max(1) as i32,
+        },
+    )
+}
+
+#[cfg(not(test))]
+fn apply_window_bounds_atomic<R: Runtime>(
+    window: &WebviewWindow<R>,
+    target: PhysicalRect,
+) -> Result<(), String> {
     let win = window.clone();
     let (tx, rx) = mpsc::sync_channel(1);
     window
@@ -312,11 +403,11 @@ fn apply_window_bounds_on_ui_thread<R: Runtime>(
 #[cfg(all(not(test), windows))]
 fn get_cursor_position_windows() -> Option<(i32, i32)> {
     use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetPhysicalCursorPos;
 
     let mut point = POINT { x: 0, y: 0 };
     unsafe {
-        if GetCursorPos(&mut point) != 0 {
+        if GetPhysicalCursorPos(&mut point) != 0 {
             Some((point.x, point.y))
         } else {
             None
@@ -344,7 +435,7 @@ fn is_primary_mouse_button_down() -> bool {
 #[cfg(all(not(test), windows))]
 fn snapshot_initial_drag_state<R: Runtime>(
     window: &WebviewWindow<R>,
-) -> Result<((i32, i32), PhysicalRect, f64), String> {
+) -> Result<DragSnapshot, String> {
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
@@ -357,8 +448,6 @@ fn snapshot_initial_drag_state<R: Runtime>(
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let cursor =
-                    get_cursor_position_windows().ok_or_else(|| "无法读取鼠标位置".to_string())?;
                 let hwnd = win
                     .hwnd()
                     .map_err(|_| "无法获取悬浮球窗口句柄".to_string())?
@@ -374,16 +463,20 @@ fn snapshot_initial_drag_state<R: Runtime>(
                     return Err("无法读取悬浮球窗口区域".to_string());
                 }
                 let scale = valid_scale(win.scale_factor().unwrap_or(1.0));
-                Ok((
+                let primary_down = is_primary_mouse_button_down();
+                let cursor =
+                    get_cursor_position_windows().ok_or_else(|| "无法读取鼠标位置".to_string())?;
+                Ok(DragSnapshot {
                     cursor,
-                    PhysicalRect {
+                    primary_down,
+                    rect: PhysicalRect {
                         x: rect.left,
                         y: rect.top,
                         width: (rect.right - rect.left).max(1),
                         height: (rect.bottom - rect.top).max(1),
                     },
                     scale,
-                ))
+                })
             })();
             let _ = tx.send(result);
         })
@@ -427,6 +520,7 @@ pub fn run_native_drag<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
     dragging_flag: Arc<AtomicBool>,
+    handoff: Option<FloatingDragHandoff>,
 ) -> Result<FloatingDragResult, String> {
     struct DragResetGuard(Arc<AtomicBool>);
     impl Drop for DragResetGuard {
@@ -444,16 +538,23 @@ pub fn run_native_drag<R: Runtime>(
     let _guard = DragResetGuard(dragging_flag);
 
     let monitors = collect_drag_monitors(app);
-    let (initial_cursor, initial_rect, mut current_scale) = snapshot_initial_drag_state(window)?;
-    let anchor_ratio = compute_anchor_ratio(initial_cursor, initial_rect);
+    let snapshot = snapshot_initial_drag_state(window)?;
+    let start = prepare_drag_start(snapshot, handoff, &monitors)?;
+    let mut last_cursor = start.cursor;
+    let mut last_rect = start.rect;
+    let mut current_scale = start.scale;
+    let mut moved = last_rect != snapshot.rect;
+    if moved && start.release_cursor.is_none() {
+        apply_window_bounds_atomic(window, last_rect)?;
+    }
 
     let latest_target: Arc<Mutex<Option<PhysicalRect>>> = Arc::new(Mutex::new(None));
     let dispatch_scheduled = Arc::new(AtomicBool::new(false));
-    let mut last_cursor = initial_cursor;
-    let mut last_rect = initial_rect;
-    let mut moved = false;
 
     let mut release_cursor = loop {
+        if start.release_cursor.is_some() {
+            break start.release_cursor;
+        }
         if app.get_webview_window(super::FLOATING_BALL_LABEL).is_none() {
             break None;
         }
@@ -466,7 +567,7 @@ pub fn run_native_drag<R: Runtime>(
                 last_cursor = cursor;
                 let (next_rect, next_scale, _) = compute_drag_step(
                     cursor,
-                    anchor_ratio,
+                    start.anchor_ratio,
                     current_scale,
                     &monitors,
                     BALL_SIZE_DIP,
@@ -510,16 +611,7 @@ pub fn run_native_drag<R: Runtime>(
     if let Ok(mut slot) = latest_target.lock() {
         *slot = None;
     }
-    if moved
-        && set_window_bounds_atomic(
-            window,
-            last_rect.x,
-            last_rect.y,
-            last_rect.width.max(1) as u32,
-            last_rect.height.max(1) as u32,
-        )
-        .is_err()
-    {
+    if moved && apply_window_bounds_atomic(window, last_rect).is_err() {
         release_cursor = None;
     }
 
@@ -538,6 +630,7 @@ pub fn run_native_drag<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
     dragging_flag: Arc<AtomicBool>,
+    _handoff: Option<FloatingDragHandoff>,
 ) -> Result<FloatingDragResult, String> {
     let _ = dragging_flag;
     let monitors = collect_drag_monitors(app);
@@ -651,8 +744,8 @@ fn build_drag_result<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_anchor_ratio, compute_drag_step, select_monitor_for_rect, DragMonitor,
-        PhysicalRect, BALL_SIZE_DIP,
+        compute_anchor_ratio, compute_drag_step, prepare_drag_start, select_monitor_for_rect,
+        DragMonitor, DragSnapshot, FloatingDragHandoff, PhysicalRect, BALL_SIZE_DIP,
     };
 
     #[test]
@@ -710,6 +803,79 @@ mod tests {
         assert_eq!(compute_anchor_ratio((148, 248), rect), (0.5, 0.5));
         assert_eq!(compute_anchor_ratio((124, 272), rect), (0.25, 0.75));
         assert_eq!(compute_anchor_ratio((300, 100), rect), (0.8, 0.2));
+    }
+
+    #[test]
+    fn released_handoff_commits_short_drag_without_following_later_cursor_motion() {
+        let monitors = mixed_dpi_monitors();
+        let snapshot = DragSnapshot {
+            cursor: (950, 600),
+            primary_down: false,
+            rect: PhysicalRect {
+                x: 100,
+                y: 200,
+                width: 96,
+                height: 96,
+            },
+            scale: 1.5,
+        };
+        let handoff: FloatingDragHandoff = serde_json::from_value(serde_json::json!({
+            "start": { "x": 124, "y": 272 },
+            "latest": { "x": 135, "y": 280 }
+        }))
+        .unwrap();
+
+        let drag = prepare_drag_start(snapshot, Some(handoff), &monitors).unwrap();
+        assert_eq!((drag.rect.x, drag.rect.y), (111, 208));
+        assert_eq!(drag.cursor, (135, 280));
+        assert_eq!(drag.release_cursor, Some(snapshot.cursor));
+
+        let released = FloatingDragHandoff {
+            released: true,
+            ..handoff
+        };
+        let drag = prepare_drag_start(snapshot, Some(released), &monitors).unwrap();
+        assert_eq!((drag.rect.x, drag.rect.y), (111, 208));
+        assert_eq!(drag.release_cursor, Some((135, 280)));
+
+        let legacy = prepare_drag_start(snapshot, None, &monitors).unwrap();
+        assert_eq!(legacy.rect, snapshot.rect);
+    }
+
+    #[test]
+    fn held_handoff_positions_first_frame_across_dpi_boundary_at_original_grab_point() {
+        let monitors = mixed_dpi_monitors();
+        let snapshot = DragSnapshot {
+            cursor: (1940, 544),
+            primary_down: true,
+            rect: PhysicalRect {
+                x: 1842,
+                y: 472,
+                width: 96,
+                height: 96,
+            },
+            scale: 1.5,
+        };
+        let handoff = FloatingDragHandoff {
+            start: (1866, 520).into(),
+            latest: (1900, 530).into(),
+            released: false,
+        };
+
+        let drag = prepare_drag_start(snapshot, Some(handoff), &monitors).unwrap();
+        assert_eq!(drag.anchor_ratio, (0.25, 0.5));
+        assert_eq!(drag.cursor, snapshot.cursor);
+        assert_eq!(drag.release_cursor, None);
+        assert_eq!(drag.scale, 1.0);
+        assert_eq!(
+            drag.rect,
+            PhysicalRect {
+                x: 1924,
+                y: 512,
+                width: 64,
+                height: 64,
+            }
+        );
     }
 
     #[test]
