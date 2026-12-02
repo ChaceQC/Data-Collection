@@ -14,9 +14,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use crate::storage::floating_ball::{self, FloatingPlacement};
 
 pub const BALL_SIZE_DIP: f64 = 64.0;
-pub const ENTER_NEAR_DIP: f64 = 28.0;
-pub const LEAVE_NEAR_DIP: f64 = 16.0;
-pub const EXPANDED_LEAVE_TOLERANCE_DIP: f64 = 4.0;
+const BALL_NEAR_DIP: f64 = 28.0;
+const PANEL_TOLERANCE_DIP: f64 = 4.0;
 #[cfg(not(test))]
 pub const PROXIMITY_POLL_INTERVAL_MS: u64 = 40;
 
@@ -186,7 +185,7 @@ pub fn start_proximity_monitor<R: Runtime>(
                 break;
             };
             let active_rects = hit_rects.lock().ok().and_then(|guard| guard.clone());
-            if let Ok(is_near) = cursor_is_near(&app, &window, active_rects.as_deref(), was_near) {
+            if let Ok(is_near) = cursor_is_near(&app, &window, active_rects.as_deref()) {
                 if is_near != was_near || last_emitted_at.elapsed() >= Duration::from_millis(400) {
                     let _ = app.emit_to("floating-ball", "floating-near", is_near);
                     last_emitted_at = Instant::now();
@@ -203,12 +202,11 @@ fn cursor_is_near<R: Runtime>(
     app: &AppHandle<R>,
     window: &WebviewWindow<R>,
     hit_rects: Option<&[super::floating_drag::PhysicalRect]>,
-    was_near: bool,
 ) -> Result<bool, ()> {
     let cursor = app.cursor_position().map_err(|_| ())?;
     let position = window.outer_position().map_err(|_| ())?;
     let size = window.outer_size().map_err(|_| ())?;
-    let scale_factor = valid_scale_factor(window.scale_factor().map_err(|_| ())?);
+    let scale_factor = window.scale_factor().map_err(|_| ())?;
     let left = position.x as f64;
     let top = position.y as f64;
     let right = left + size.width as f64;
@@ -232,7 +230,6 @@ fn cursor_is_near<R: Runtime>(
         (left, top, right, bottom),
         region_bounds.as_deref(),
         scale_factor,
-        was_near,
     ))
 }
 
@@ -242,30 +239,19 @@ pub fn cursor_is_within_regions(
     window_rect: (f64, f64, f64, f64),
     hit_rects: Option<&[(f64, f64, f64, f64)]>,
     scale_factor: f64,
-    was_near: bool,
 ) -> bool {
-    let factor = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
+    let factor = valid_scale_factor(scale_factor);
+    // 展开时最后一个可见区域是悬浮球；收起时窗口就是悬浮球。
+    let (ball_rect, panel_rects) = match hit_rects.and_then(|rects| rects.split_last()) {
+        Some((&ball, panels)) => (ball, panels),
+        None => (window_rect, &[][..]),
     };
-    if let Some(rects) = hit_rects.filter(|rects| !rects.is_empty()) {
-        // Expanded window: only the visible panel and ball rectangles keep the
-        // panel open. Transparent empty space outside them immediately clears
-        // proximity so the panel can auto-collapse.
-        let tolerance = EXPANDED_LEAVE_TOLERANCE_DIP * factor;
-        return rects.iter().any(|&(left, top, right, bottom)| {
-            distance_to_rect(cursor_x, cursor_y, left, top, right, bottom) <= tolerance
-        });
-    }
-    let (left, top, right, bottom) = window_rect;
-    let distance = distance_to_rect(cursor_x, cursor_y, left, top, right, bottom);
-    let enter_threshold = ENTER_NEAR_DIP * factor;
-    if !was_near {
-        return distance <= enter_threshold;
-    }
-    let leave_threshold = LEAVE_NEAR_DIP * factor;
-    distance <= leave_threshold.max(enter_threshold)
+    let (left, top, right, bottom) = ball_rect;
+    distance_to_rect(cursor_x, cursor_y, left, top, right, bottom) <= BALL_NEAR_DIP * factor
+        || panel_rects.iter().any(|&(left, top, right, bottom)| {
+            distance_to_rect(cursor_x, cursor_y, left, top, right, bottom)
+                <= PANEL_TOLERANCE_DIP * factor
+        })
 }
 
 fn distance_to_rect(
@@ -302,7 +288,6 @@ fn fallback_work_area() -> WorkArea {
     }
 }
 
-#[cfg(not(test))]
 fn valid_scale_factor(value: f64) -> f64 {
     if value.is_finite() && value > 0.0 {
         value
@@ -374,55 +359,45 @@ mod tests {
     }
 
     #[test]
-    fn expanded_hit_regions_ignore_transparent_blank_notch_under_ball() {
-        let host = (1000.0, 200.0, 1424.0, 620.0);
-        let panel = (1000.0, 200.0, 1360.0, 620.0);
-        let ball = (1360.0, 200.0, 1424.0, 264.0);
+    fn proximity_uses_the_same_ball_margin_when_the_panel_expands() {
+        let host = (1000.0, 200.0, 1636.0, 830.0);
+        let panel = (1000.0, 200.0, 1540.0, 830.0);
+        let ball = (1540.0, 200.0, 1636.0, 296.0);
         let regions = [panel, ball];
+        let factor = 1.5;
 
-        // Inside visible panel or ball stays active.
-        assert!(cursor_is_within_regions(
-            1180.0,
-            400.0,
-            host,
-            Some(&regions),
-            1.0,
-            true
-        ));
-        assert!(cursor_is_within_regions(
-            1392.0,
-            232.0,
-            host,
-            Some(&regions),
-            1.0,
-            true
-        ));
+        // 球下方 28 DIP 的同一点在收起和展开时均有效，再远 1 像素则离开悬停范围。
+        for (window_rect, hit_rects) in [(ball, None), (host, Some(regions.as_slice()))] {
+            assert!(cursor_is_within_regions(
+                1588.0,
+                338.0,
+                window_rect,
+                hit_rects,
+                factor
+            ));
+            assert!(!cursor_is_within_regions(
+                1588.0,
+                339.0,
+                window_rect,
+                hit_rects,
+                factor
+            ));
+        }
 
-        // Inside the hidden 64x356 blank area under the ball must return false so the panel collapses.
-        assert!(!cursor_is_within_regions(
-            1392.0,
+        // 透明缺口内远离球时，只有面板边缘 4 DIP 内有效。
+        assert!(cursor_is_within_regions(
+            1546.0,
             420.0,
             host,
             Some(&regions),
-            1.0,
-            true
+            factor
         ));
         assert!(!cursor_is_within_regions(
-            1370.0,
-            280.0,
+            1547.0,
+            420.0,
             host,
             Some(&regions),
-            1.0,
-            true
-        ));
-
-        // Collapsed state still uses the ball window rect with near threshold.
-        let collapsed = (1360.0, 200.0, 1424.0, 264.0);
-        assert!(cursor_is_within_regions(
-            1350.0, 232.0, collapsed, None, 1.0, false
-        ));
-        assert!(!cursor_is_within_regions(
-            1300.0, 232.0, collapsed, None, 1.0, true
+            factor
         ));
     }
 }
